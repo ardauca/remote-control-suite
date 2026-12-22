@@ -90,7 +90,7 @@ public class MainDashboardForm : Form
     private string _lastPrimaryIp = string.Empty;
     private List<string> _lastIps = new();
     private string? _lastMacAddress;
-    private SystemInfoHelper.TailscaleInfo _tailscaleInfo = new(false, null, null, null);
+    private TailscaleInfo _tailscaleInfo = new(false, null, null, null);
     private string _lastTailscaleSignature = string.Empty;
     private string _lastQrPayload = string.Empty;
     private int _activeClientCount = 0;
