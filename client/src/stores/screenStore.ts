@@ -18,7 +18,7 @@ interface ScreenState {
   startStream: (config?: Partial<ScreenStartPayload>) => void;
   stopStream: () => void;
   requestSnapshot: () => void;
-  sendTouch: (normX: number, normY: number, type: ScreenTouchPayload['type'], button?: ScreenTouchPayload['button']) => void;
+  sendTouch: (normX: number, normY: number, type: ScreenTouchPayload['type'], button?: ScreenTouchPayload['button'], monitorIndex?: number) => void;
   setPreset: (preset: ScreenPreset) => void;
   setZoom: (zoom: number) => void;
   setPanOffset: (offset: { x: number; y: number }) => void;
@@ -59,12 +59,14 @@ export const useScreenStore = create<ScreenState>((set, get) => ({
     wsClient.send('command', 'screen.snapshot', { monitorIndex, scale, quality: Math.max(quality, 80) });
   },
 
-  sendTouch: (normX, normY, type, button = 'left') => {
+  sendTouch: (normX, normY, type, button = 'left', monitorIndex) => {
+    const resolvedMonitorIndex = monitorIndex ?? get().monitorIndex;
     wsClient.send('command', 'screen.touch', {
       normX: Math.max(0, Math.min(1, normX)),
       normY: Math.max(0, Math.min(1, normY)),
       type,
-      button
+      button,
+      monitorIndex: resolvedMonitorIndex
     });
   },
 

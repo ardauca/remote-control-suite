@@ -1,47 +1,107 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { wsClient } from '../../protocol/wsClient';
 import { useConnectionStore } from '../../stores/connectionStore';
-import { 
-  Sliders, 
-  Move, 
+import {
+  Sliders,
+  Move,
   MousePointerClick,
   HelpCircle,
   RotateCcw,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Lock,
+  Unlock
 } from 'lucide-react';
+
+type ScrollDirection = 'natural' | 'classic';
+type ScrollSide = 'right' | 'left';
+type MouseButtonType = 'left' | 'right';
 
 interface PointerInfo {
   startX: number;
   startY: number;
   lastX: number;
   lastY: number;
-  isEdgeScroll: boolean;
+}
+
+interface ButtonPressState {
+  pointerId: number;
+  touchId: number | null;
+  startTime: number;
+  isHolding: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const DEFAULT_SENSITIVITY = 1.4;
+const DEFAULT_ACCELERATION = true;
+const DEFAULT_SCROLL_DIRECTION: ScrollDirection = 'natural';
+const DEFAULT_SCROLL_SPEED = 1.2;
+const DEFAULT_SCROLL_SIDE: ScrollSide = 'right';
+
+const BUTTON_HOLD_DELAY_MS = 280;
+const SCROLL_SCALE_FACTOR = 3;
+const MAX_PRECISE_SCROLL_DELTA = 1200;
+
+function readScrollSpeed(): number {
+  const raw = parseFloat(localStorage.getItem('touchpad_scroll_speed') || String(DEFAULT_SCROLL_SPEED));
+  if (!Number.isFinite(raw)) return DEFAULT_SCROLL_SPEED;
+  return Math.max(0.5, Math.min(3.0, raw));
+}
+
+function readSensitivity(): number {
+  const raw = parseFloat(localStorage.getItem('touchpad_sensitivity') || String(DEFAULT_SENSITIVITY));
+  if (!Number.isFinite(raw)) return DEFAULT_SENSITIVITY;
+  return Math.max(0.5, Math.min(3.5, raw));
+}
+
+function clampScroll(val: number): number {
+  return Math.max(-MAX_PRECISE_SCROLL_DELTA, Math.min(MAX_PRECISE_SCROLL_DELTA, val));
 }
 
 export const TouchpadView: React.FC = () => {
   const touchpadRef = useRef<HTMLDivElement>(null);
   const touchTrackerRef = useRef<HTMLDivElement>(null);
+  const scrollStripRef = useRef<HTMLDivElement>(null);
+  const scrollThumbRef = useRef<HTMLDivElement>(null);
   const padRectRef = useRef<{ left: number; top: number; width: number; height: number }>({ left: 0, top: 0, width: 0, height: 0 });
+  const scrollStripRectRef = useRef<{ top: number; height: number }>({ top: 0, height: 0 });
 
   // Settings State (persisted in localStorage)
-  const [sensitivity, setSensitivity] = useState<number>(() => {
-    return parseFloat(localStorage.getItem('touchpad_sensitivity') || '1.4');
-  });
+  const [sensitivity, setSensitivity] = useState<number>(readSensitivity);
   const [acceleration, setAcceleration] = useState<boolean>(() => {
     return localStorage.getItem('touchpad_acceleration') !== 'false';
   });
+  const [scrollDirection, setScrollDirection] = useState<ScrollDirection>(() => {
+    return localStorage.getItem('touchpad_scroll_direction') === 'classic' ? 'classic' : 'natural';
+  });
+  const [scrollSpeed, setScrollSpeed] = useState<number>(readScrollSpeed);
+  const [scrollSide, setScrollSide] = useState<ScrollSide>(() => {
+    return localStorage.getItem('touchpad_scroll_side') === 'left' ? 'left' : 'right';
+  });
+
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showGestureHelp, setShowGestureHelp] = useState<boolean>(false);
   const [isDragLocked, setIsDragLocked] = useState<boolean>(false);
   const isDragLockedRef = useRef<boolean>(false);
 
-  // Physical mouse button holding states
+  // Physical mouse button pressed (before 280ms) and holding (after 280ms) states
+  const [isLeftPressed, setIsLeftPressed] = useState<boolean>(false);
+  const [isRightPressed, setIsRightPressed] = useState<boolean>(false);
   const [isLeftHeld, setIsLeftHeld] = useState<boolean>(false);
   const isLeftHeldRef = useRef<boolean>(false);
-
   const [isRightHeld, setIsRightHeld] = useState<boolean>(false);
   const isRightHeldRef = useRef<boolean>(false);
+
+  // Track active button presses without pointer capture so iOS Safari can never stick a button down
+  const buttonPressRef = useRef<{ left: ButtonPressState | null; right: ButtonPressState | null }>({
+    left: null,
+    right: null
+  });
+  const pendingTouchIdRef = useRef<{ left: number | null; right: number | null }>({
+    left: null,
+    right: null
+  });
+  const windowListenersAttachedRef = useRef<boolean>(false);
 
   // Remotely synchronized button states to guarantee idempotency and prevent duplicate mouse.up / stuck buttons
   const remoteLeftDownRef = useRef<boolean>(false);
@@ -50,30 +110,51 @@ export const TouchpadView: React.FC = () => {
   // Connection status from store for disconnect safety
   const connectionStatus = useConnectionStore((s) => s.status);
 
+  // Dedicated scroll wheel strip state
+  const scrollStripStateRef = useRef<{
+    pointerId: number | null;
+    lastY: number;
+    accumY: number;
+  }>({
+    pointerId: null,
+    lastY: 0,
+    accumY: 0
+  });
+
   // High performance mutable tracking refs (Zero React Re-renders during movement)
   const stateRef = useRef({
     activePointers: new Map<number, PointerInfo>(),
     startTime: 0,
+    twoFingerStartTime: 0,
     hasMoved: false,
-    lastTwoFingerY: 0,
-    scrollAccumulator: 0,
-    edgeScrollAccumulator: 0,
-    sensitivity: 1.4,
-    acceleration: true
+    wasMultiTouch: false,
+    twoFingerRightClickFired: false,
+    twoFingerTravel: 0,
+    lastTwoFingerCentroid: null as { x: number; y: number } | null,
+    twoFingerAccumX: 0,
+    twoFingerAccumY: 0,
+    sensitivity: DEFAULT_SENSITIVITY,
+    acceleration: DEFAULT_ACCELERATION,
+    scrollDirection: DEFAULT_SCROLL_DIRECTION as ScrollDirection,
+    scrollSpeed: DEFAULT_SCROLL_SPEED,
+    scrollSide: DEFAULT_SCROLL_SIDE as ScrollSide
   });
 
   const pendingDxRef = useRef<number>(0);
   const pendingDyRef = useRef<number>(0);
 
-  // Tap & Double Tap tracking refs
-  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
-  const tapTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   // Keep ref values in sync with state
   useEffect(() => {
     stateRef.current.sensitivity = sensitivity;
     stateRef.current.acceleration = acceleration;
-  }, [sensitivity, acceleration]);
+    stateRef.current.scrollDirection = scrollDirection;
+    stateRef.current.scrollSpeed = scrollSpeed;
+    stateRef.current.scrollSide = scrollSide;
+  }, [sensitivity, acceleration, scrollDirection, scrollSpeed, scrollSide]);
+
+  const vibrate = (ms: number) => {
+    if ('vibrate' in navigator) navigator.vibrate(ms);
+  };
 
   // Idempotent dispatchers ensuring remote agent button state stays in perfect sync
   const updateRemoteLeftState = useCallback((shouldBeDown: boolean) => {
@@ -96,8 +177,148 @@ export const TouchpadView: React.FC = () => {
     }
   }, []);
 
+  const resetScrollStripVisual = useCallback(() => {
+    if (scrollStripRef.current) {
+      scrollStripRef.current.dataset.active = 'false';
+    }
+    if (scrollThumbRef.current) {
+      scrollThumbRef.current.style.opacity = '0';
+      scrollThumbRef.current.style.transform = 'translate3d(-50%, 0px, 0)';
+    }
+  }, []);
+
+  const resetTwoFingerTracking = useCallback(() => {
+    stateRef.current.lastTwoFingerCentroid = null;
+    stateRef.current.twoFingerAccumX = 0;
+    stateRef.current.twoFingerAccumY = 0;
+    stateRef.current.twoFingerTravel = 0;
+  }, []);
+
+  const clearButtonTimer = (press: ButtonPressState | null) => {
+    if (press?.timer !== null && press?.timer !== undefined) {
+      clearTimeout(press.timer);
+      press.timer = null;
+    }
+  };
+
+  // Forward ref holder for window event listeners to avoid circular hook dependencies
+  const finishButtonPressRef = useRef<(button: MouseButtonType, reason: 'up' | 'cancel') => void>(() => {});
+
+  const handleWindowPointerUp = useCallback((e: PointerEvent) => {
+    const left = buttonPressRef.current.left;
+    const right = buttonPressRef.current.right;
+    if (left && left.pointerId === e.pointerId) {
+      finishButtonPressRef.current('left', 'up');
+    }
+    if (right && right.pointerId === e.pointerId) {
+      finishButtonPressRef.current('right', 'up');
+    }
+  }, []);
+
+  const handleWindowPointerCancel = useCallback((e: PointerEvent) => {
+    const left = buttonPressRef.current.left;
+    const right = buttonPressRef.current.right;
+    if (left && left.pointerId === e.pointerId) {
+      finishButtonPressRef.current('left', 'cancel');
+    }
+    if (right && right.pointerId === e.pointerId) {
+      finishButtonPressRef.current('right', 'cancel');
+    }
+  }, []);
+
+  const handleWindowTouchEnd = useCallback((e: TouchEvent) => {
+    const noTouchesLeft = e.touches.length === 0;
+    const endedIds = new Set<number>();
+    for (let i = 0; i < e.changedTouches.length; i += 1) {
+      endedIds.add(e.changedTouches[i].identifier);
+    }
+
+    (['left', 'right'] as MouseButtonType[]).forEach((btn) => {
+      const press = buttonPressRef.current[btn];
+      if (!press) return;
+      if (noTouchesLeft || (press.touchId !== null && endedIds.has(press.touchId))) {
+        finishButtonPressRef.current(btn, e.type === 'touchcancel' ? 'cancel' : 'up');
+      }
+    });
+  }, []);
+
+  const detachButtonWindowListeners = useCallback(() => {
+    if (!windowListenersAttachedRef.current) return;
+    windowListenersAttachedRef.current = false;
+    window.removeEventListener('pointerup', handleWindowPointerUp);
+    window.removeEventListener('pointercancel', handleWindowPointerCancel);
+    window.removeEventListener('touchend', handleWindowTouchEnd);
+    window.removeEventListener('touchcancel', handleWindowTouchEnd);
+  }, [handleWindowPointerUp, handleWindowPointerCancel, handleWindowTouchEnd]);
+
+  const ensureButtonWindowListeners = useCallback(() => {
+    if (windowListenersAttachedRef.current) return;
+    windowListenersAttachedRef.current = true;
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerCancel);
+    window.addEventListener('touchend', handleWindowTouchEnd);
+    window.addEventListener('touchcancel', handleWindowTouchEnd);
+  }, [handleWindowPointerUp, handleWindowPointerCancel, handleWindowTouchEnd]);
+
+  const finishButtonPress = useCallback((button: MouseButtonType, reason: 'up' | 'cancel') => {
+    const press = buttonPressRef.current[button];
+    if (!press) return;
+
+    buttonPressRef.current[button] = null;
+    pendingTouchIdRef.current[button] = null;
+    clearButtonTimer(press);
+
+    if (!buttonPressRef.current.left && !buttonPressRef.current.right) {
+      detachButtonWindowListeners();
+    }
+
+    const wasHolding = press.isHolding;
+    const elapsed = Date.now() - press.startTime;
+
+    if (button === 'left') {
+      setIsLeftPressed(false);
+      if (isLeftHeldRef.current) {
+        isLeftHeldRef.current = false;
+        setIsLeftHeld(false);
+      }
+      if (wasHolding) {
+        // Released after entering hold mode: send mouse.up unless Drag Lock is active
+        updateRemoteLeftState(isDragLockedRef.current);
+      } else if (reason === 'up' && !isDragLockedRef.current && elapsed < BUTTON_HOLD_DELAY_MS + 100) {
+        // Clean tap before hold threshold: send atomic mouse.click
+        vibrate(8);
+        wsClient.send('command', 'mouse.click', { button: 'left', double: false });
+      }
+    } else {
+      setIsRightPressed(false);
+      if (isRightHeldRef.current) {
+        isRightHeldRef.current = false;
+        setIsRightHeld(false);
+      }
+      if (wasHolding) {
+        updateRemoteRightState(false);
+      } else if (reason === 'up' && elapsed < BUTTON_HOLD_DELAY_MS + 100) {
+        vibrate(8);
+        wsClient.send('command', 'mouse.click', { button: 'right', double: false });
+      }
+    }
+  }, [detachButtonWindowListeners, updateRemoteLeftState, updateRemoteRightState]);
+
+  finishButtonPressRef.current = finishButtonPress;
+
   // Comprehensive safety release: resets UI state and dispatches mouse.up only if remote was held
   const releaseSafety = useCallback(() => {
+    clearButtonTimer(buttonPressRef.current.left);
+    clearButtonTimer(buttonPressRef.current.right);
+    buttonPressRef.current.left = null;
+    buttonPressRef.current.right = null;
+    pendingTouchIdRef.current.left = null;
+    pendingTouchIdRef.current.right = null;
+    detachButtonWindowListeners();
+
+    setIsLeftPressed(false);
+    setIsRightPressed(false);
+
     if (isDragLockedRef.current) {
       isDragLockedRef.current = false;
       setIsDragLocked(false);
@@ -121,20 +342,24 @@ export const TouchpadView: React.FC = () => {
       wsClient.send('command', 'mouse.up', { button: 'right' });
     }
 
-    if (tapTimeoutRef.current !== null) {
-      clearTimeout(tapTimeoutRef.current);
-      tapTimeoutRef.current = null;
-    }
-    lastTapRef.current = null;
+    scrollStripStateRef.current.pointerId = null;
+    scrollStripStateRef.current.accumY = 0;
+    resetScrollStripVisual();
+
     stateRef.current.activePointers.clear();
-    stateRef.current.lastTwoFingerY = 0;
-    stateRef.current.scrollAccumulator = 0;
+    stateRef.current.wasMultiTouch = false;
+    stateRef.current.twoFingerRightClickFired = false;
+    stateRef.current.hasMoved = false;
+    resetTwoFingerTracking();
+    pendingDxRef.current = 0;
+    pendingDyRef.current = 0;
+
     if (touchTrackerRef.current) {
       touchTrackerRef.current.style.opacity = '0';
     }
-  }, []);
+  }, [detachButtonWindowListeners, resetScrollStripVisual, resetTwoFingerTracking]);
 
-  // Safety release on unmount, window blur, pointercancel, or tab switch / Safari backgrounding
+  // Safety release on unmount, window blur, or tab switch / Safari backgrounding
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.hidden) {
@@ -143,13 +368,11 @@ export const TouchpadView: React.FC = () => {
     };
 
     window.addEventListener('blur', releaseSafety);
-    window.addEventListener('pointercancel', releaseSafety);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       releaseSafety();
       window.removeEventListener('blur', releaseSafety);
-      window.removeEventListener('pointercancel', releaseSafety);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [releaseSafety]);
@@ -182,15 +405,21 @@ export const TouchpadView: React.FC = () => {
   }, []);
 
   const handleResetSettings = useCallback(() => {
-    if ('vibrate' in navigator) navigator.vibrate(10);
-    setSensitivity(1.4);
-    setAcceleration(true);
-    localStorage.setItem('touchpad_sensitivity', '1.4');
-    localStorage.setItem('touchpad_acceleration', 'true');
+    vibrate(10);
+    setSensitivity(DEFAULT_SENSITIVITY);
+    setAcceleration(DEFAULT_ACCELERATION);
+    setScrollDirection(DEFAULT_SCROLL_DIRECTION);
+    setScrollSpeed(DEFAULT_SCROLL_SPEED);
+    setScrollSide(DEFAULT_SCROLL_SIDE);
+    localStorage.setItem('touchpad_sensitivity', String(DEFAULT_SENSITIVITY));
+    localStorage.setItem('touchpad_acceleration', String(DEFAULT_ACCELERATION));
+    localStorage.setItem('touchpad_scroll_direction', DEFAULT_SCROLL_DIRECTION);
+    localStorage.setItem('touchpad_scroll_speed', String(DEFAULT_SCROLL_SPEED));
+    localStorage.setItem('touchpad_scroll_side', DEFAULT_SCROLL_SIDE);
   }, []);
 
   const toggleDragLock = useCallback(() => {
-    if ('vibrate' in navigator) navigator.vibrate(12);
+    vibrate(12);
     setIsDragLocked((prev) => {
       const next = !prev;
       isDragLockedRef.current = next;
@@ -200,63 +429,164 @@ export const TouchpadView: React.FC = () => {
     });
   }, [updateRemoteLeftState]);
 
-  const handleButtonClick = (button: 'left' | 'right' | 'middle', double = false) => {
-    if ('vibrate' in navigator) navigator.vibrate(8);
-    wsClient.send('command', 'mouse.click', { button, double });
-  };
+  const releaseDragLock = useCallback(() => {
+    if (!isDragLockedRef.current) return;
+    vibrate(10);
+    isDragLockedRef.current = false;
+    setIsDragLocked(false);
+    updateRemoteLeftState(isLeftHeldRef.current);
+  }, [updateRemoteLeftState]);
 
-  // Physical Left Mouse Button Hold Handlers (multi-touch drag support)
-  const handleLeftDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+  const handleDoubleClickButton = useCallback(() => {
+    vibrate(8);
+    wsClient.send('command', 'mouse.click', { button: 'left', double: true });
+  }, []);
+
+  const handleButtonTouchStart = useCallback((button: MouseButtonType, e: React.TouchEvent<HTMLButtonElement>) => {
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    pendingTouchIdRef.current[button] = touch.identifier;
+    const press = buttonPressRef.current[button];
+    if (press && press.touchId === null) {
+      press.touchId = touch.identifier;
+    }
+  }, []);
+
+  // Safe Click/Hold handler: short tap sends mouse.click on release; holding >=280ms sends mouse.down
+  const handleButtonPointerDown = useCallback((button: MouseButtonType, e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    if ('vibrate' in navigator) navigator.vibrate(8);
+    if (buttonPressRef.current[button]) return;
+
+    const startTime = Date.now();
+    const press: ButtonPressState = {
+      pointerId: e.pointerId,
+      touchId: pendingTouchIdRef.current[button],
+      startTime,
+      isHolding: false,
+      timer: null
+    };
+
+    buttonPressRef.current[button] = press;
+    ensureButtonWindowListeners();
+
+    if (button === 'left') {
+      setIsLeftPressed(true);
+    } else {
+      setIsRightPressed(true);
+    }
+
+    press.timer = setTimeout(() => {
+      const active = buttonPressRef.current[button];
+      if (!active || active !== press) return;
+      active.timer = null;
+      active.isHolding = true;
+      vibrate(18);
+      if (button === 'left') {
+        isLeftHeldRef.current = true;
+        setIsLeftHeld(true);
+        updateRemoteLeftState(true);
+      } else {
+        isRightHeldRef.current = true;
+        setIsRightHeld(true);
+        updateRemoteRightState(true);
+      }
+    }, BUTTON_HOLD_DELAY_MS);
+  }, [ensureButtonWindowListeners, updateRemoteLeftState, updateRemoteRightState]);
+
+  const handleButtonPointerUp = useCallback((button: MouseButtonType, e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    const press = buttonPressRef.current[button];
+    if (press && press.pointerId === e.pointerId) {
+      finishButtonPress(button, 'up');
+    }
+  }, [finishButtonPress]);
+
+  const handleButtonPointerCancel = useCallback((button: MouseButtonType, e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    const press = buttonPressRef.current[button];
+    if (press && press.pointerId === e.pointerId) {
+      finishButtonPress(button, 'cancel');
+    }
+  }, [finishButtonPress]);
+
+  // Dedicated Scroll Wheel Strip Handlers
+  const updateScrollThumb = useCallback((clientY: number) => {
+    const rect = scrollStripRectRef.current;
+    if (!scrollThumbRef.current || rect.height <= 0) return;
+    const relY = Math.max(16, Math.min(rect.height - 16, clientY - rect.top));
+    scrollThumbRef.current.style.opacity = '1';
+    scrollThumbRef.current.style.transform = `translate3d(-50%, ${relY - 22}px, 0)`;
+  }, []);
+
+  const handleScrollStripPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore if not supported
     }
-    if (!isLeftHeldRef.current) {
-      isLeftHeldRef.current = true;
-      setIsLeftHeld(true);
-      updateRemoteLeftState(true);
-    }
-  }, [updateRemoteLeftState]);
 
-  const handleLeftUp = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    scrollStripRectRef.current = { top: rect.top, height: rect.height };
+    scrollStripStateRef.current = {
+      pointerId: e.pointerId,
+      lastY: e.clientY,
+      accumY: 0
+    };
+
+    if (scrollStripRef.current) {
+      scrollStripRef.current.dataset.active = 'true';
+    }
+    updateScrollThumb(e.clientY);
+  }, [updateScrollThumb]);
+
+  const handleScrollStripPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (isLeftHeldRef.current) {
-      isLeftHeldRef.current = false;
-      setIsLeftHeld(false);
-      // Only release remote left button if drag lock is not active
-      updateRemoteLeftState(isDragLockedRef.current);
-    }
-  }, [updateRemoteLeftState]);
+    e.stopPropagation();
 
-  // Physical Right Mouse Button Hold Handlers
-  const handleRightDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    const strip = scrollStripStateRef.current;
+    if (strip.pointerId !== e.pointerId) return;
+
+    const dyRaw = e.clientY - strip.lastY;
+    strip.lastY = e.clientY;
+    updateScrollThumb(e.clientY);
+
+    if (Math.abs(dyRaw) < 0.1) return;
+
+    const naturalSign = stateRef.current.scrollDirection === 'natural' ? 1 : -1;
+    strip.accumY += dyRaw * SCROLL_SCALE_FACTOR * stateRef.current.scrollSpeed * naturalSign;
+
+    const sendDy = Math.trunc(strip.accumY);
+    if (sendDy !== 0) {
+      strip.accumY -= sendDy;
+      wsClient.send('command', 'mouse.scroll', { dx: 0, dy: clampScroll(sendDy), precise: true });
+    }
+  }, [updateScrollThumb]);
+
+  const handleScrollStripPointerEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if ('vibrate' in navigator) navigator.vibrate(8);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore if not supported
-    }
-    if (!isRightHeldRef.current) {
-      isRightHeldRef.current = true;
-      setIsRightHeld(true);
-      updateRemoteRightState(true);
-    }
-  }, [updateRemoteRightState]);
+    e.stopPropagation();
 
-  const handleRightUp = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    if (isRightHeldRef.current) {
-      isRightHeldRef.current = false;
-      setIsRightHeld(false);
-      updateRemoteRightState(false);
-    }
-  }, [updateRemoteRightState]);
+    if (scrollStripStateRef.current.pointerId !== e.pointerId) return;
+    scrollStripStateRef.current.pointerId = null;
+    scrollStripStateRef.current.accumY = 0;
+    resetScrollStripVisual();
+  }, [resetScrollStripVisual]);
 
-  // Pointer Down on Touchpad Surface
+  const flushMouseMove = useCallback(() => {
+    const sendDx = Math.round(pendingDxRef.current);
+    const sendDy = Math.round(pendingDyRef.current);
+    pendingDxRef.current = 0;
+    pendingDyRef.current = 0;
+
+    if (sendDx !== 0 || sendDy !== 0) {
+      wsClient.send('command', 'mouse.move', { dx: sendDx, dy: sendDy });
+    }
+  }, []);
+
+  // Pointer Down on Main Touchpad Surface
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     try {
@@ -271,46 +601,43 @@ export const TouchpadView: React.FC = () => {
 
     const relX = e.clientX - rect.left;
     const relY = e.clientY - rect.top;
-    const width = rect.width;
-
-    // Right Edge Scroll Zone: rightmost 10% (relX / width >= 0.90)
-    const isRightEdge = width > 0 && (relX / width) >= 0.90;
 
     stateRef.current.activePointers.set(e.pointerId, {
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
-      lastY: e.clientY,
-      isEdgeScroll: isRightEdge
+      lastY: e.clientY
     });
 
-    stateRef.current.startTime = Date.now();
-    stateRef.current.hasMoved = false;
-    stateRef.current.scrollAccumulator = 0;
-    stateRef.current.edgeScrollAccumulator = 0;
-
-    if (stateRef.current.activePointers.size === 2) {
+    const pointerCount = stateRef.current.activePointers.size;
+    if (pointerCount === 1) {
+      stateRef.current.startTime = Date.now();
+      stateRef.current.hasMoved = false;
+      stateRef.current.wasMultiTouch = false;
+      stateRef.current.twoFingerRightClickFired = false;
+      resetTwoFingerTracking();
+    } else if (pointerCount === 2) {
+      stateRef.current.wasMultiTouch = true;
+      stateRef.current.twoFingerStartTime = Date.now();
       const pArray = Array.from(stateRef.current.activePointers.values());
-      stateRef.current.lastTwoFingerY = (pArray[0].lastY + pArray[1].lastY) / 2;
+      stateRef.current.lastTwoFingerCentroid = {
+        x: (pArray[0].lastX + pArray[1].lastX) / 2,
+        y: (pArray[0].lastY + pArray[1].lastY) / 2
+      };
+      stateRef.current.twoFingerAccumX = 0;
+      stateRef.current.twoFingerAccumY = 0;
+      stateRef.current.twoFingerTravel = 0;
+    } else {
+      stateRef.current.wasMultiTouch = true;
+      resetTwoFingerTracking();
     }
 
     // Update DOM touch tracker directly without triggering React re-renders
     if (touchTrackerRef.current) {
       touchTrackerRef.current.style.transform = `translate3d(${relX}px, ${relY}px, 0)`;
-      touchTrackerRef.current.style.opacity = '1';
+      touchTrackerRef.current.style.opacity = pointerCount === 1 ? '1' : '0.45';
     }
-  }, []);
-
-  const flushMouseMove = useCallback(() => {
-    const sendDx = Math.round(pendingDxRef.current);
-    const sendDy = Math.round(pendingDyRef.current);
-    pendingDxRef.current = 0;
-    pendingDyRef.current = 0;
-
-    if (sendDx !== 0 || sendDy !== 0) {
-      wsClient.send('command', 'mouse.move', { dx: sendDx, dy: sendDy });
-    }
-  }, []);
+  }, [resetTwoFingerTracking]);
 
   // Pointer Move on Touchpad Surface - High-Throughput Event Path
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -320,38 +647,14 @@ export const TouchpadView: React.FC = () => {
 
     const pointers = stateRef.current.activePointers;
 
-    // Direct GPU DOM touch tracker update (Zero React Re-render, Zero Reflow)
-    if (touchTrackerRef.current) {
-      const relX = e.clientX - padRectRef.current.left;
-      const relY = e.clientY - padRectRef.current.top;
-      touchTrackerRef.current.style.transform = `translate3d(${relX}px, ${relY}px, 0)`;
-    }
-
-    // 1 Finger Interaction
+    // 1 Finger -> Cursor movement
     if (pointers.size === 1) {
-      // Mode A: Right-Edge Dedicated Scroll Zone
-      if (ptr.isEdgeScroll) {
-        const dyRaw = e.clientY - ptr.lastY;
-        ptr.lastY = e.clientY;
-        ptr.lastX = e.clientX;
-
-        if (Math.abs(dyRaw) > 0.3) {
-          stateRef.current.hasMoved = true;
-          // Reverse the wheel direction so both scroll gestures follow the same convention.
-          stateRef.current.edgeScrollAccumulator += dyRaw;
-
-          const threshold = 12; // 12px accumulator per notch
-          if (Math.abs(stateRef.current.edgeScrollAccumulator) >= threshold) {
-            const steps = Math.trunc(stateRef.current.edgeScrollAccumulator / threshold);
-            stateRef.current.edgeScrollAccumulator -= steps * threshold;
-
-            wsClient.send('command', 'mouse.scroll', { dx: 0, dy: steps });
-          }
-        }
-        return;
+      if (touchTrackerRef.current) {
+        const relX = e.clientX - padRectRef.current.left;
+        const relY = e.clientY - padRectRef.current.top;
+        touchTrackerRef.current.style.transform = `translate3d(${relX}px, ${relY}px, 0)`;
       }
 
-      // Mode B: Normal Mouse Cursor Movement (Zero-latency direct event pipeline)
       const dxRaw = e.clientX - ptr.lastX;
       const dyRaw = e.clientY - ptr.lastY;
       ptr.lastX = e.clientX;
@@ -361,11 +664,6 @@ export const TouchpadView: React.FC = () => {
         const dist = Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY);
         if (dist > 1.2) {
           stateRef.current.hasMoved = true;
-          if (tapTimeoutRef.current !== null) {
-            clearTimeout(tapTimeoutRef.current);
-            tapTimeoutRef.current = null;
-            lastTapRef.current = null;
-          }
         }
       }
 
@@ -380,8 +678,7 @@ export const TouchpadView: React.FC = () => {
           dy *= mult;
         }
 
-        // Sub-pixel Accumulation & Remainder Retention:
-        // NEVER zero out fractional remainders! Only subtract integer pixels sent.
+        // Sub-pixel Accumulation & Remainder Retention
         pendingDxRef.current += dx;
         pendingDyRef.current += dy;
 
@@ -389,57 +686,77 @@ export const TouchpadView: React.FC = () => {
         const sendDy = Math.trunc(pendingDyRef.current);
 
         if (sendDx !== 0 || sendDy !== 0) {
-          pendingDxRef.current -= sendDx; // Retain sub-pixel remainder for continuous flow
-          pendingDyRef.current -= sendDy; // Retain sub-pixel remainder for continuous flow
+          pendingDxRef.current -= sendDx;
+          pendingDyRef.current -= sendDy;
 
           wsClient.send('command', 'mouse.move', { dx: sendDx, dy: sendDy });
         }
       }
     }
-    // 2 Fingers -> Scrolling (Centroid-based stabilization)
+    // 2 Fingers -> Smooth Vertical + Horizontal Centroid Scrolling
     else if (pointers.size === 2) {
       ptr.lastX = e.clientX;
       ptr.lastY = e.clientY;
 
       const pArray = Array.from(pointers.values());
-      const currentCentroidY = (pArray[0].lastY + pArray[1].lastY) / 2;
+      const cx = (pArray[0].lastX + pArray[1].lastX) / 2;
+      const cy = (pArray[0].lastY + pArray[1].lastY) / 2;
 
-      if (stateRef.current.lastTwoFingerY === 0) {
-        stateRef.current.lastTwoFingerY = currentCentroidY;
+      if (!stateRef.current.lastTwoFingerCentroid) {
+        stateRef.current.lastTwoFingerCentroid = { x: cx, y: cy };
+        return;
       }
 
-      const dyRaw = currentCentroidY - stateRef.current.lastTwoFingerY;
-      stateRef.current.hasMoved = true;
-      stateRef.current.scrollAccumulator += dyRaw;
+      const dxRaw = cx - stateRef.current.lastTwoFingerCentroid.x;
+      const dyRaw = cy - stateRef.current.lastTwoFingerCentroid.y;
+      stateRef.current.lastTwoFingerCentroid = { x: cx, y: cy };
 
-      const threshold = 12;
-      if (Math.abs(stateRef.current.scrollAccumulator) >= threshold) {
-        const steps = Math.trunc(stateRef.current.scrollAccumulator / threshold);
-        stateRef.current.scrollAccumulator -= steps * threshold;
-
-        wsClient.send('command', 'mouse.scroll', { dx: 0, dy: steps });
+      stateRef.current.twoFingerTravel += Math.hypot(dxRaw, dyRaw);
+      if (stateRef.current.twoFingerTravel > 6) {
+        stateRef.current.hasMoved = true;
       }
 
-      stateRef.current.lastTwoFingerY = currentCentroidY;
+      if (!stateRef.current.hasMoved) return;
+
+      const isNatural = stateRef.current.scrollDirection === 'natural';
+      const dySign = isNatural ? 1 : -1;
+      const dxSign = isNatural ? -1 : 1;
+
+      stateRef.current.twoFingerAccumX += dxRaw * SCROLL_SCALE_FACTOR * stateRef.current.scrollSpeed * dxSign;
+      stateRef.current.twoFingerAccumY += dyRaw * SCROLL_SCALE_FACTOR * stateRef.current.scrollSpeed * dySign;
+
+      const sendDx = Math.trunc(stateRef.current.twoFingerAccumX);
+      const sendDy = Math.trunc(stateRef.current.twoFingerAccumY);
+
+      if (sendDx !== 0 || sendDy !== 0) {
+        stateRef.current.twoFingerAccumX -= sendDx;
+        stateRef.current.twoFingerAccumY -= sendDy;
+
+        wsClient.send('command', 'mouse.scroll', {
+          dx: clampScroll(sendDx),
+          dy: clampScroll(sendDy),
+          precise: true
+        });
+      }
     }
   }, []);
 
-  // Pointer Up on Touchpad Surface
-  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const countBeforeRemove = stateRef.current.activePointers.size;
-    const ptr = stateRef.current.activePointers.get(e.pointerId);
-    stateRef.current.activePointers.delete(e.pointerId);
-
-    // Multi-touch transition cleanup:
-    // Reset centroid & scroll accumulator when dropping below 2 fingers to avoid jump on next gesture
-    if (stateRef.current.activePointers.size < 2) {
-      stateRef.current.lastTwoFingerY = 0;
-      stateRef.current.scrollAccumulator = 0;
+  // Re-anchor remaining pointer safely after any multi-touch lift or cancel
+  const syncAfterPointerRemoved = useCallback(() => {
+    const remainingCount = stateRef.current.activePointers.size;
+    if (remainingCount !== 2) {
+      resetTwoFingerTracking();
+    } else {
+      const pArray = Array.from(stateRef.current.activePointers.values());
+      stateRef.current.lastTwoFingerCentroid = {
+        x: (pArray[0].lastX + pArray[1].lastX) / 2,
+        y: (pArray[0].lastY + pArray[1].lastY) / 2
+      };
+      stateRef.current.twoFingerAccumX = 0;
+      stateRef.current.twoFingerAccumY = 0;
     }
 
-    // If exactly 1 pointer remains, synchronize its coordinates so single-finger moves do not jump
-    if (stateRef.current.activePointers.size === 1) {
+    if (remainingCount === 1) {
       for (const remainingPtr of stateRef.current.activePointers.values()) {
         remainingPtr.startX = remainingPtr.lastX;
         remainingPtr.startY = remainingPtr.lastY;
@@ -447,241 +764,299 @@ export const TouchpadView: React.FC = () => {
       stateRef.current.hasMoved = true;
     }
 
-    const elapsed = Date.now() - stateRef.current.startTime;
+    if (remainingCount === 0) {
+      stateRef.current.wasMultiTouch = false;
+      stateRef.current.twoFingerRightClickFired = false;
+      stateRef.current.hasMoved = false;
+      if (touchTrackerRef.current) {
+        touchTrackerRef.current.style.opacity = '0';
+      }
+    }
+  }, [resetTwoFingerTracking]);
+
+  // Pointer Up on Touchpad Surface (Instant 1-finger tap -> mouse.click, 2-finger tap -> right-click)
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const countBeforeRemove = stateRef.current.activePointers.size;
+    const ptr = stateRef.current.activePointers.get(e.pointerId);
+    stateRef.current.activePointers.delete(e.pointerId);
+
     const totalDist = ptr ? Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY) : 999;
 
-    // Harmonized double-tap timeout constant (210ms)
-    // Ensures single-tap timer and double-tap detection window match precisely
-    const DOUBLE_TAP_TIMEOUT_MS = 210;
-
-    // Tap detection on main touchpad surface (clean tap within 280ms & <8px total movement)
-    if (!ptr?.isEdgeScroll && totalDist < 8 && elapsed < 280) {
-      if (countBeforeRemove === 1) {
-        // 1-Finger Tap candidate (Single or Double tap)
-        const now = Date.now();
-        const prevTap = lastTapRef.current;
-        const isDoubleTap = 
-          prevTap !== null &&
-          (now - prevTap.time) <= DOUBLE_TAP_TIMEOUT_MS &&
-          Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) < 25;
-
-        if (isDoubleTap) {
-          // Double Tap Detected: cancel pending single click and send double click
-          if (tapTimeoutRef.current !== null) {
-            clearTimeout(tapTimeoutRef.current);
-            tapTimeoutRef.current = null;
-          }
-          lastTapRef.current = null;
-
-          wsClient.send('command', 'mouse.click', { button: 'left', double: true });
-        } else {
-          // 1st Tap: Record position & start timer to detect single vs double tap
-          lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
-          if (tapTimeoutRef.current !== null) {
-            clearTimeout(tapTimeoutRef.current);
-          }
-          tapTimeoutRef.current = setTimeout(() => {
-            tapTimeoutRef.current = null;
-            lastTapRef.current = null;
-            wsClient.send('command', 'mouse.click', { button: 'left', double: false });
-          }, DOUBLE_TAP_TIMEOUT_MS);
-        }
-      } else if (countBeforeRemove === 2) {
-        // Two-Finger Tap -> Right Click immediately
-        if (tapTimeoutRef.current !== null) {
-          clearTimeout(tapTimeoutRef.current);
-          tapTimeoutRef.current = null;
-        }
-        lastTapRef.current = null;
-        wsClient.send('command', 'mouse.click', { button: 'right' });
+    // 1-Finger Tap -> immediate left click (no 210ms delay; Windows handles rapid double-taps natively)
+    if (countBeforeRemove === 1 && !stateRef.current.wasMultiTouch) {
+      const elapsed = Date.now() - stateRef.current.startTime;
+      if (totalDist < 10 && elapsed < 280) {
+        vibrate(6);
+        wsClient.send('command', 'mouse.click', { button: 'left', double: false });
+      }
+    }
+    // 2-Finger Tap -> immediate right click
+    else if (countBeforeRemove === 2 && !stateRef.current.twoFingerRightClickFired) {
+      const elapsed = Date.now() - (stateRef.current.twoFingerStartTime || stateRef.current.startTime);
+      if (stateRef.current.twoFingerTravel <= 8 && totalDist < 12 && elapsed < 300) {
+        stateRef.current.twoFingerRightClickFired = true;
+        vibrate(8);
+        wsClient.send('command', 'mouse.click', { button: 'right', double: false });
       }
     }
 
-    // Flush any pending sub-pixel movement
     flushMouseMove();
+    syncAfterPointerRemoved();
+  }, [flushMouseMove, syncAfterPointerRemoved]);
 
-    if (stateRef.current.activePointers.size === 0 && touchTrackerRef.current) {
-      touchTrackerRef.current.style.opacity = '0';
-    }
-  }, [flushMouseMove]);
+  // Pointer Cancel on Touchpad Surface (never emit clicks!)
+  const handlePointerCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    stateRef.current.activePointers.delete(e.pointerId);
+    pendingDxRef.current = 0;
+    pendingDyRef.current = 0;
+    syncAfterPointerRemoved();
+  }, [syncAfterPointerRemoved]);
+
+  const isScrollLeft = scrollSide === 'left';
 
   return (
-    <div 
-      className="flex flex-col h-full w-full select-none overflow-hidden space-y-2"
+    <div
+      className="flex flex-col h-full w-full max-w-md mx-auto select-none overflow-hidden space-y-2"
       style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', overscrollBehavior: 'none' }}
     >
       <div className="flex-1 flex flex-col overflow-hidden space-y-2">
-          {/* Top Status & Controls Header */}
-          <div className="flex items-center justify-between px-1 shrink-0">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={toggleDragLock}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                  isDragLocked 
-                    ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/30' 
-                    : 'bg-dark-800 text-slate-300 border border-slate-700/80 hover:bg-slate-700'
-                }`}
-              >
-                <Move className="w-3.5 h-3.5" />
-                {isDragLocked ? 'Drag Locked (ON)' : 'Drag Lock'}
-              </button>
+        {/* Compact Top Utility Row */}
+        <div className="flex items-center justify-between px-1 shrink-0">
+          <div className="flex items-center gap-2 text-[11px] text-slate-400">
+            <span className="font-semibold text-slate-200 tracking-wide">TOUCHPAD</span>
+            <span className="px-1.5 py-0.5 rounded-md bg-dark-800 border border-slate-700/70 text-[10px] font-mono text-slate-400">
+              {scrollDirection === 'natural' ? 'Natural' : 'Classic'} • {scrollSpeed.toFixed(1)}x
+            </span>
+          </div>
 
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                vibrate(6);
+                setShowGestureHelp(!showGestureHelp);
+                if (showSettings) setShowSettings(false);
+              }}
+              className={`p-2 rounded-xl text-xs border transition-colors ${
+                showGestureHelp
+                  ? 'bg-brand-500/20 text-brand-400 border-brand-500/40'
+                  : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
+              }`}
+              title="Gesture Guide"
+              aria-label="Gesture Guide"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                vibrate(6);
+                setShowSettings(!showSettings);
+                if (showGestureHelp) setShowGestureHelp(false);
+              }}
+              className={`p-2 rounded-xl text-xs border transition-colors ${
+                showSettings
+                  ? 'bg-brand-500/20 text-brand-400 border-brand-500/40'
+                  : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
+              }`}
+              title="Touchpad Settings"
+              aria-label="Touchpad Settings"
+            >
+              <Sliders className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Gesture Guide Drawer */}
+        {showGestureHelp && (
+          <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-3.5 border border-brand-500/30 space-y-2.5 shrink-0 animate-fadeIn">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-brand-400 uppercase tracking-wider">Touchpad Gestures</span>
               <button
-                onClick={() => handleButtonClick('left', true)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-dark-800 text-slate-300 border border-slate-700/80 hover:bg-slate-700 flex items-center gap-1.5"
+                type="button"
+                onClick={() => setShowGestureHelp(false)}
+                className="text-slate-400 hover:text-white text-xs px-2 py-0.5 rounded-lg bg-dark-700/60"
               >
-                <MousePointerClick className="w-3.5 h-3.5 text-brand-400" />
-                Double Click
+                Close
               </button>
             </div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300">
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">1-Finger Move</div>
+                <div className="text-slate-400 text-[10px]">Move mouse cursor</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">1-Finger Tap</div>
+                <div className="text-slate-400 text-[10px]">Instant left click</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">2-Finger Scroll</div>
+                <div className="text-slate-400 text-[10px]">Vertical & horizontal</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">2-Finger Tap</div>
+                <div className="text-slate-400 text-[10px]">Context / Right click</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">Scroll Wheel Strip</div>
+                <div className="text-slate-400 text-[10px]">Thumb scroll ({scrollSide} side)</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
+                <div className="font-semibold text-white">Tap vs Hold Button</div>
+                <div className="text-slate-400 text-[10px]">Tap clicks • Hold 0.3s drags</div>
+              </div>
+              <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50 col-span-2">
+                <div className="font-semibold text-white">Drag Lock</div>
+                <div className="text-slate-400 text-[10px]">One-handed hands-free dragging; tap banner or toggle to release</div>
+              </div>
+            </div>
+          </div>
+        )}
 
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => {
-                  if ('vibrate' in navigator) navigator.vibrate(6);
-                  setShowGestureHelp(!showGestureHelp);
-                  if (showSettings) setShowSettings(false);
+        {/* Settings Drawer */}
+        {showSettings && (
+          <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-4 border border-slate-700/80 space-y-3 shrink-0 animate-fadeIn">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+              <span>Pointer Sensitivity ({sensitivity.toFixed(1)}x)</span>
+              <input
+                type="range"
+                min="0.5"
+                max="3.5"
+                step="0.1"
+                value={sensitivity}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  setSensitivity(val);
+                  localStorage.setItem('touchpad_sensitivity', val.toString());
                 }}
-                className={`p-2 rounded-xl text-xs border transition-colors ${
-                  showGestureHelp 
-                    ? 'bg-brand-500/20 text-brand-400 border-brand-500/40' 
-                    : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
-                }`}
-                title="Gesture Guide"
-                aria-label="Gesture Guide"
-              >
-                <HelpCircle className="w-4 h-4" />
-              </button>
+                className="w-32 accent-brand-500"
+              />
+            </div>
 
-              <button
-                onClick={() => {
-                  if ('vibrate' in navigator) navigator.vibrate(6);
-                  setShowSettings(!showSettings);
-                  if (showGestureHelp) setShowGestureHelp(false);
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>Cursor Acceleration</span>
+              <input
+                type="checkbox"
+                checked={acceleration}
+                onChange={(e) => {
+                  setAcceleration(e.target.checked);
+                  localStorage.setItem('touchpad_acceleration', e.target.checked.toString());
                 }}
-                className={`p-2 rounded-xl text-xs border transition-colors ${
-                  showSettings 
-                    ? 'bg-brand-500/20 text-brand-400 border-brand-500/40' 
-                    : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
-                }`}
-                title="Touchpad Settings"
-                aria-label="Touchpad Settings"
+                className="accent-brand-500 w-4 h-4 rounded"
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+              <span>Scroll Speed ({scrollSpeed.toFixed(1)}x)</span>
+              <input
+                type="range"
+                min="0.5"
+                max="3.0"
+                step="0.1"
+                value={scrollSpeed}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  setScrollSpeed(val);
+                  localStorage.setItem('touchpad_scroll_speed', val.toString());
+                }}
+                className="w-32 accent-brand-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>Scroll Direction</span>
+              <div className="grid grid-cols-2 gap-1 bg-dark-900 p-0.5 rounded-lg border border-slate-700/80">
+                {(['natural', 'classic'] as ScrollDirection[]).map((dir) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    onClick={() => {
+                      vibrate(6);
+                      setScrollDirection(dir);
+                      localStorage.setItem('touchpad_scroll_direction', dir);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      scrollDirection === dir
+                        ? 'bg-brand-500 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {dir === 'natural' ? 'Natural' : 'Classic'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>Scroll Strip Side</span>
+              <div className="grid grid-cols-2 gap-1 bg-dark-900 p-0.5 rounded-lg border border-slate-700/80">
+                {(['left', 'right'] as ScrollSide[]).map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => {
+                      vibrate(6);
+                      setScrollSide(side);
+                      localStorage.setItem('touchpad_scroll_side', side);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      scrollSide === side
+                        ? 'bg-brand-500 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {side === 'left' ? 'Left' : 'Right'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-700/50">
+              <span className="text-[11px] text-slate-400">Restore default tuning</span>
+              <button
+                type="button"
+                onClick={handleResetSettings}
+                className="px-2.5 py-1 text-xs rounded-lg bg-dark-700 hover:bg-dark-600 text-slate-300 flex items-center gap-1.5 transition-colors border border-slate-600/50"
               >
-                <Sliders className="w-4 h-4" />
+                <RotateCcw className="w-3 h-3 text-slate-400" />
+                Reset Defaults
               </button>
             </div>
           </div>
+        )}
 
-          {/* Gesture Guide Drawer (Expandable) */}
-          {showGestureHelp && (
-            <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-3.5 border border-brand-500/30 space-y-2.5 shrink-0 animate-fadeIn">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-brand-400 uppercase tracking-wider">Touchpad Gestures</span>
-                <button
-                  onClick={() => setShowGestureHelp(false)}
-                  className="text-slate-400 hover:text-white text-xs px-2 py-0.5 rounded-lg bg-dark-700/60"
-                >
-                  Close
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300">
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">1-Finger Move</div>
-                  <div className="text-slate-400 text-[10px]">Move mouse cursor</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">1-Finger Tap</div>
-                  <div className="text-slate-400 text-[10px]">Left click</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">Double Tap</div>
-                  <div className="text-slate-400 text-[10px]">Double click / open file</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">2-Finger Scroll</div>
-                  <div className="text-slate-400 text-[10px]">Smooth vertical scroll</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">2-Finger Tap</div>
-                  <div className="text-slate-400 text-[10px]">Context / Right click</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">Right Edge Strip</div>
-                  <div className="text-slate-400 text-[10px]">Dedicated scroll wheel</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">Hold Left + Drag</div>
-                  <div className="text-slate-400 text-[10px]">Select text or move files</div>
-                </div>
-                <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                  <div className="font-semibold text-white">Drag Lock Mode</div>
-                  <div className="text-slate-400 text-[10px]">Hands-free dragging</div>
-                </div>
-              </div>
-            </div>
-          )}
+        {/* Pulsing Active Drag Lock Banner (1-Tap Release) */}
+        {isDragLocked && (
+          <button
+            type="button"
+            onClick={releaseDragLock}
+            className="w-full shrink-0 py-2 px-3 rounded-xl bg-rose-500 hover:bg-rose-400 active:scale-[0.99] text-white text-xs font-bold tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-rose-500/30 animate-pulse transition-all"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>DRAG LOCKED — TAP TO RELEASE</span>
+          </button>
+        )}
 
-          {/* Settings Drawer (Expandable) */}
-          {showSettings && (
-            <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-4 border border-slate-700/80 space-y-3.5 shrink-0 animate-fadeIn">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-                <span>Pointer Sensitivity ({sensitivity.toFixed(1)}x)</span>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="3.5"
-                  step="0.1"
-                  value={sensitivity}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value);
-                    setSensitivity(val);
-                    localStorage.setItem('touchpad_sensitivity', val.toString());
-                  }}
-                  className="w-32 accent-brand-500"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-xs text-slate-300">
-                <span>Cursor Acceleration</span>
-                <input
-                  type="checkbox"
-                  checked={acceleration}
-                  onChange={(e) => {
-                    setAcceleration(e.target.checked);
-                    localStorage.setItem('touchpad_acceleration', e.target.checked.toString());
-                  }}
-                  className="accent-brand-500 w-4 h-4 rounded"
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-1 border-t border-slate-700/50">
-                <span className="text-[11px] text-slate-400">Restore default tuning</span>
-                <button
-                  onClick={handleResetSettings}
-                  className="px-2.5 py-1 text-xs rounded-lg bg-dark-700 hover:bg-dark-600 text-slate-300 flex items-center gap-1.5 transition-colors border border-slate-600/50"
-                >
-                  <RotateCcw className="w-3 h-3 text-slate-400" />
-                  Reset Defaults
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Main Touchpad Surface */}
+        {/* Main Touchpad Surface + Inset 44px Scroll Wheel Strip */}
+        <div className="flex-1 w-full relative overflow-hidden rounded-3xl">
           <div
             ref={touchpadRef}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            style={{ 
+            onPointerCancel={handlePointerCancel}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
               touchAction: 'none',
               userSelect: 'none',
               WebkitUserSelect: 'none',
               WebkitTouchCallout: 'none',
               overscrollBehavior: 'none'
             }}
-            className="flex-1 w-full bg-dark-800/80 active:bg-dark-800 rounded-3xl border border-slate-700/80 shadow-2xl flex flex-col items-center justify-center relative touch-none select-none overflow-hidden cursor-crosshair"
+            className="w-full h-full bg-dark-800/80 active:bg-dark-800 rounded-3xl border border-slate-700/80 shadow-2xl flex flex-col items-center justify-center relative touch-none select-none overflow-hidden cursor-crosshair"
           >
             {/* Direct GPU Hardware-Accelerated Touch Tracker Indicator (Zero React Re-render) */}
             <div
@@ -690,71 +1065,136 @@ export const TouchpadView: React.FC = () => {
               style={{ left: 0, top: 0, transform: 'translate3d(-9999px, -9999px, 0)' }}
             />
 
-            {/* Right Edge Scroll Zone (Last 10% of width) */}
-            <div 
-              className="absolute right-0 top-0 bottom-0 w-[10%] min-w-[28px] max-w-[44px] pointer-events-none flex flex-col items-center justify-between py-5 border-l border-slate-700/30 bg-gradient-to-l from-slate-800/50 to-transparent"
-            >
-              <ChevronUp className="w-3.5 h-3.5 text-slate-500/70" />
-              <div className="flex flex-col items-center gap-1 select-none pointer-events-none">
-                <span className="text-[8px] font-mono tracking-widest uppercase [writing-mode:vertical-lr] rotate-180 text-slate-400/80">
-                  SCROLL
-                </span>
-              </div>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500/70" />
-            </div>
-
             {/* Center Guide Label */}
-            <div className="text-center pointer-events-none opacity-40 select-none px-6">
+            <div className={`text-center pointer-events-none opacity-45 select-none ${isScrollLeft ? 'pl-16 pr-6' : 'pr-16 pl-6'}`}>
               <p className="text-sm font-semibold text-slate-300 tracking-wide">TOUCHPAD</p>
-              <p className="text-[11px] text-slate-400 mt-1">1 finger to move • Double tap to open</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">Hold Left Click to drag • Right edge to scroll</p>
+              <p className="text-[11px] text-slate-400 mt-1">1 finger move • Tap to click</p>
+              <p className="text-[10px] text-slate-500 mt-0.5">2 fingers scroll • Use wheel strip</p>
             </div>
+          </div>
 
-            {isDragLocked && (
-              <div className="absolute top-4 px-3.5 py-1.5 bg-rose-500 text-white text-xs font-bold rounded-full animate-pulse shadow-lg pointer-events-none">
-                DRAG LOCKED - TAP DRAG LOCK TO RELEASE
-              </div>
+          {/* Dedicated 44px Textured Vertical Scroll Wheel Strip (Inset 10px from edge to avoid iOS edge-swipe) */}
+          <div
+            ref={scrollStripRef}
+            data-active="false"
+            onPointerDown={handleScrollStripPointerDown}
+            onPointerMove={handleScrollStripPointerMove}
+            onPointerUp={handleScrollStripPointerEnd}
+            onPointerCancel={handleScrollStripPointerEnd}
+            onLostPointerCapture={handleScrollStripPointerEnd}
+            onContextMenu={(e) => e.preventDefault()}
+            role="slider"
+            aria-label="Scroll wheel strip"
+            aria-orientation="vertical"
+            aria-valuemin={-100}
+            aria-valuemax={100}
+            aria-valuenow={0}
+            style={{
+              touchAction: 'none',
+              userSelect: 'none',
+              WebkitUserSelect: 'none',
+              WebkitTouchCallout: 'none',
+              [isScrollLeft ? 'left' : 'right']: '10px',
+              backgroundImage: 'repeating-linear-gradient(to bottom, rgba(148,163,184,0.18) 0px, rgba(148,163,184,0.18) 1px, transparent 1px, transparent 14px)'
+            }}
+            className="group absolute top-3 bottom-3 w-[44px] rounded-2xl border border-slate-600/80 bg-dark-900/85 shadow-inner flex flex-col items-center justify-between py-3 overflow-hidden cursor-ns-resize transition-colors data-[active=true]:border-brand-400 data-[active=true]:bg-brand-950/50 data-[active=true]:shadow-[0_0_16px_rgba(56,189,248,0.28)]"
+          >
+            {/* Active Thumb Position Feedback Pill (Zero React Re-renders) */}
+            <div
+              ref={scrollThumbRef}
+              className="pointer-events-none absolute top-0 left-1/2 w-8 h-11 rounded-xl bg-brand-400/25 border border-brand-400/70 shadow-md shadow-brand-500/30 opacity-0 transition-opacity duration-150 will-change-transform"
+              style={{ transform: 'translate3d(-50%, 0px, 0)' }}
+            />
+
+            <ChevronUp className="w-4 h-4 text-slate-400 group-data-[active=true]:text-brand-300 relative z-10 pointer-events-none" />
+            <span className="relative z-10 px-1 py-1 rounded-md bg-dark-900/80 text-[8px] font-mono font-bold tracking-widest uppercase [writing-mode:vertical-lr] rotate-180 text-slate-300/90 group-data-[active=true]:text-brand-200 pointer-events-none">
+              SCROLL
+            </span>
+            <ChevronDown className="w-4 h-4 text-slate-400 group-data-[active=true]:text-brand-300 relative z-10 pointer-events-none" />
+          </div>
+        </div>
+
+        {/* One-Handed Thumb-Zone Quick Controls (Drag Lock + Double Click) */}
+        <div className="grid grid-cols-2 gap-2 shrink-0 select-none">
+          <button
+            type="button"
+            onClick={toggleDragLock}
+            className={`h-11 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+              isDragLocked
+                ? 'bg-rose-500 text-white border border-rose-400 shadow-lg shadow-rose-500/30 ring-2 ring-rose-400/50'
+                : 'bg-dark-800 text-slate-200 border border-slate-700/80 hover:bg-slate-700'
+            }`}
+          >
+            {isDragLocked ? <Lock className="w-3.5 h-3.5" /> : <Move className="w-3.5 h-3.5 text-slate-400" />}
+            <span>{isDragLocked ? 'Drag Lock: ON' : 'Drag Lock'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDoubleClickButton}
+            className="h-11 rounded-xl text-xs font-semibold bg-dark-800 text-slate-200 border border-slate-700/80 hover:bg-slate-700 active:scale-[0.98] flex items-center justify-center gap-1.5 transition-all"
+          >
+            <MousePointerClick className="w-3.5 h-3.5 text-brand-400" />
+            <span>Double Click</span>
+          </button>
+        </div>
+
+        {/* Bottom Physical Mouse Buttons (Tap = click on release, Hold 280ms = mouse.down) */}
+        <div className="h-16 w-full grid grid-cols-2 gap-2 shrink-0 select-none">
+          <button
+            type="button"
+            onTouchStart={(e) => handleButtonTouchStart('left', e)}
+            onPointerDown={(e) => handleButtonPointerDown('left', e)}
+            onPointerUp={(e) => handleButtonPointerUp('left', e)}
+            onPointerCancel={(e) => handleButtonPointerCancel('left', e)}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none' }}
+            className={`h-full rounded-2xl border font-semibold text-sm transition-all shadow-md flex flex-col items-center justify-center gap-0.5 select-none ${
+              isLeftHeld
+                ? 'bg-brand-500 text-white border-brand-300 shadow-lg shadow-brand-500/40 ring-2 ring-brand-300/80 scale-[0.98]'
+                : isLeftPressed
+                ? 'bg-brand-500/20 text-white border-brand-400/70 scale-[0.99]'
+                : 'bg-dark-800 hover:bg-dark-700 text-slate-200 border-slate-700/70'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <span className={`w-2 h-2 rounded-full transition-colors ${isLeftHeld ? 'bg-white animate-pulse' : isLeftPressed ? 'bg-brand-400' : 'bg-slate-500'}`} />
+              <span>{isLeftHeld ? 'Left (Holding)' : 'Left Click'}</span>
+            </div>
+            {isLeftHeld && (
+              <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/20 text-white leading-none">
+                HOLD ACTIVE
+              </span>
             )}
-          </div>
+          </button>
 
-          {/* Bottom Physical Mouse Buttons */}
-          <div className="h-16 w-full grid grid-cols-2 gap-2 pt-1 shrink-0 select-none">
-            <button
-              onPointerDown={handleLeftDown}
-              onPointerUp={handleLeftUp}
-              onPointerCancel={handleLeftUp}
-              onLostPointerCapture={handleLeftUp}
-              style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
-              className={`h-full rounded-2xl border font-semibold text-sm transition-all shadow-md flex items-center justify-center select-none ${
-                isLeftHeld
-                  ? 'bg-brand-500 text-white border-brand-400 shadow-lg shadow-brand-500/40 scale-[0.98]'
-                  : 'bg-dark-800 hover:bg-dark-700 active:bg-brand-500/20 active:border-brand-500/60 text-slate-200 border-slate-700/70'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <span className={`w-2 h-2 rounded-full transition-colors ${isLeftHeld ? 'bg-white animate-pulse' : 'bg-slate-500'}`} />
-                <span>{isLeftHeld ? 'Left Click (Holding)' : 'Left Click'}</span>
-              </div>
-            </button>
-
-            <button
-              onPointerDown={handleRightDown}
-              onPointerUp={handleRightUp}
-              onPointerCancel={handleRightUp}
-              onLostPointerCapture={handleRightUp}
-              style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
-              className={`h-full rounded-2xl border font-semibold text-sm transition-all shadow-md flex items-center justify-center select-none ${
-                isRightHeld
-                  ? 'bg-brand-500 text-white border-brand-400 shadow-lg shadow-brand-500/40 scale-[0.98]'
-                  : 'bg-dark-800 hover:bg-dark-700 active:bg-brand-500/20 active:border-brand-500/60 text-slate-200 border-slate-700/70'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <span className={`w-2 h-2 rounded-full transition-colors ${isRightHeld ? 'bg-white animate-pulse' : 'bg-slate-500'}`} />
-                <span>{isRightHeld ? 'Right Click (Holding)' : 'Right Click'}</span>
-              </div>
-            </button>
-          </div>
+          <button
+            type="button"
+            onTouchStart={(e) => handleButtonTouchStart('right', e)}
+            onPointerDown={(e) => handleButtonPointerDown('right', e)}
+            onPointerUp={(e) => handleButtonPointerUp('right', e)}
+            onPointerCancel={(e) => handleButtonPointerCancel('right', e)}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none' }}
+            className={`h-full rounded-2xl border font-semibold text-sm transition-all shadow-md flex flex-col items-center justify-center gap-0.5 select-none ${
+              isRightHeld
+                ? 'bg-brand-500 text-white border-brand-300 shadow-lg shadow-brand-500/40 ring-2 ring-brand-300/80 scale-[0.98]'
+                : isRightPressed
+                ? 'bg-brand-500/20 text-white border-brand-400/70 scale-[0.99]'
+                : 'bg-dark-800 hover:bg-dark-700 text-slate-200 border-slate-700/70'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <span className={`w-2 h-2 rounded-full transition-colors ${isRightHeld ? 'bg-white animate-pulse' : isRightPressed ? 'bg-brand-400' : 'bg-slate-500'}`} />
+              <span>{isRightHeld ? 'Right (Holding)' : 'Right Click'}</span>
+            </div>
+            {isRightHeld && (
+              <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/20 text-white leading-none">
+                HOLD ACTIVE
+              </span>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );
