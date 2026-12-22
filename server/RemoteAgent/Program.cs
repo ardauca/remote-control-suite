@@ -61,7 +61,7 @@ public static class Program
         builder.Services.AddSingleton<Platform.Audio.IAudioManager, Platform.Audio.WindowsAudioManager>();
         builder.Services.AddSingleton<Platform.Media.IMediaManager, Platform.Media.WindowsMediaManager>();
         builder.Services.AddSingleton<Platform.SystemControl.ISystemControlManager, Platform.SystemControl.WindowsSystemControlManager>();
-        builder.Services.AddSingleton<Platform.Screen.IScreenCaptureEngine, Platform.Screen.GdiScreenCaptureEngine>();
+        builder.Services.AddSingleton<Platform.Screen.IScreenCaptureEngine, Platform.Screen.DxgiScreenCaptureEngine>();
         builder.Services.AddSingleton<Platform.Screen.ScreenStreamCoordinator>();
         builder.Services.AddSingleton<Platform.Clipboard.WindowsClipboardManager>();
         builder.Services.AddSingleton<Platform.Files.FileTransferService>();

@@ -309,6 +309,18 @@ public class ScreenTelemetryPayload
 
     [JsonPropertyName("sendDurationMs")]
     public long SendDurationMs { get; set; }
+
+    [JsonPropertyName("engine")]
+    public string Engine { get; set; } = "GDI";
+
+    [JsonPropertyName("effectiveScale")]
+    public float EffectiveScale { get; set; } = 1.0f;
+
+    [JsonPropertyName("effectiveQuality")]
+    public int EffectiveQuality { get; set; } = 60;
+
+    [JsonPropertyName("monitorIndex")]
+    public int MonitorIndex { get; set; }
 }
 
 

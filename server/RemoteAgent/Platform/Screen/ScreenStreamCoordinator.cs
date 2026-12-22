@@ -127,25 +127,31 @@ public class ScreenStreamCoordinator : IDisposable
 
                 var loopStart = Stopwatch.StartNew();
 
-                // Capture each unique configuration needed
-                // Group by (MonitorIndex, Scale, Quality) so we don't encode duplicate bitmaps if multiple clients want identical config
+                // Capture each unique effective configuration needed so ABR adapts encoding cost cleanly
                 var groups = _sessions.Values
-                    .GroupBy(s => (s.Config.MonitorIndex, s.Config.Scale, s.Config.Quality))
+                    .GroupBy(s => (s.Config.MonitorIndex, s.EffectiveScale, s.EffectiveQuality))
                     .ToList();
 
+                long nowTick = Environment.TickCount64;
                 foreach (var group in groups)
                 {
-                    var (monIdx, scale, quality) = group.Key;
+                    var (monIdx, effScale, effQuality) = group.Key;
                     var seq = unchecked(++_sequenceCounter);
 
-                    var frame = _captureEngine.CaptureFrame(monIdx, scale, quality, seq);
+                    var frame = _captureEngine.CaptureFrame(monIdx, effScale, effQuality, seq);
                     if (frame == null) continue;
 
-                    var packedPacket = BinaryFrameHeader.Pack(frame);
+                    byte[]? packedPacket = null;
 
                     foreach (var session in group)
                     {
-                        session.PostLatestFrame(packedPacket, frame.CaptureDurationMs, frame.EncodeDurationMs);
+                        if (!session.ShouldSendFrame(frame, nowTick))
+                        {
+                            continue;
+                        }
+
+                        packedPacket ??= BinaryFrameHeader.Pack(frame);
+                        session.PostLatestFrame(packedPacket, frame, nowTick);
                     }
                 }
 
@@ -226,9 +232,10 @@ public class ScreenStreamCoordinator : IDisposable
 
     private void OnTelemetryTick(object? state)
     {
+        var engineName = _captureEngine.EngineName;
         foreach (var session in _sessions.Values)
         {
-            var telemetry = session.ComputeTelemetry();
+            var telemetry = session.ComputeTelemetry(engineName);
             TelemetryUpdated?.Invoke(session.ConnectionId, telemetry);
         }
     }
@@ -247,16 +254,31 @@ public class ScreenStreamCoordinator : IDisposable
 
 public class ClientStreamSession : IDisposable
 {
+    private const long IdleKeepaliveIntervalMs = 2000;
+    private const float MinAdaptiveScale = 0.4f;
+    private const int MinAdaptiveQuality = 35;
+
     public string ConnectionId { get; }
     public Func<byte[], CancellationToken, Task<bool>> SendFrameAsync { get; }
     public ScreenStartPayload Config { get; private set; }
+    public float EffectiveScale { get; private set; }
+    public int EffectiveQuality { get; private set; }
     public CancellationTokenSource Cts { get; } = new();
     public SemaphoreSlim Signal { get; } = new(0, 1);
     public Task? SenderTask { get; set; }
 
     public byte[]? LatestUnsentPacket;
 
-    // Telemetry Tracking
+    // Idle skip / cursor-change state
+    private long _lastSentTick;
+    private bool _hasSentFrame;
+    private ushort _lastCursorX;
+    private ushort _lastCursorY;
+    private byte _lastCursorShape;
+    private bool _lastCursorVisible;
+
+    // ABR + Telemetry Tracking
+    private int _healthyTicks;
     private int _framesSentInterval;
     private int _framesDroppedInterval;
     private long _bytesSentInterval;
@@ -269,17 +291,50 @@ public class ClientStreamSession : IDisposable
         ConnectionId = connectionId;
         SendFrameAsync = sendFrame;
         Config = config;
+        EffectiveScale = Math.Clamp(config.Scale, 0.25f, 1.0f);
+        EffectiveQuality = Math.Clamp(config.Quality, 10, 100);
     }
 
     public void UpdateConfig(ScreenStartPayload newConfig)
     {
         Config = newConfig;
+        EffectiveScale = Math.Clamp(newConfig.Scale, 0.25f, 1.0f);
+        EffectiveQuality = Math.Clamp(newConfig.Quality, 10, 100);
+        _healthyTicks = 0;
+        _hasSentFrame = false;
+        _lastSentTick = 0;
     }
 
-    public void PostLatestFrame(byte[] packet, long captureDurationMs, long encodeDurationMs)
+    public bool ShouldSendFrame(CapturedFrame frame, long nowTick)
     {
-        _lastCaptureDurationMs = captureDurationMs;
-        _lastEncodeDurationMs = encodeDurationMs;
+        if (!_hasSentFrame || !frame.Unchanged)
+        {
+            return true;
+        }
+
+        bool cursorChanged =
+            frame.NormalizedCursorX != _lastCursorX ||
+            frame.NormalizedCursorY != _lastCursorY ||
+            frame.CursorShape != _lastCursorShape ||
+            frame.CursorVisible != _lastCursorVisible;
+        if (cursorChanged)
+        {
+            return true;
+        }
+
+        return (nowTick - _lastSentTick) >= IdleKeepaliveIntervalMs;
+    }
+
+    public void PostLatestFrame(byte[] packet, CapturedFrame frame, long nowTick)
+    {
+        _lastCaptureDurationMs = frame.CaptureDurationMs;
+        _lastEncodeDurationMs = frame.EncodeDurationMs;
+        _lastSentTick = nowTick;
+        _hasSentFrame = true;
+        _lastCursorX = frame.NormalizedCursorX;
+        _lastCursorY = frame.NormalizedCursorY;
+        _lastCursorShape = frame.CursorShape;
+        _lastCursorVisible = frame.CursorVisible;
 
         // Latest frame swap: Drop any previously unconsumed frame
         var old = Interlocked.Exchange(ref LatestUnsentPacket, packet);
@@ -311,11 +366,48 @@ public class ClientStreamSession : IDisposable
         Interlocked.Increment(ref _framesDroppedInterval);
     }
 
-    public ScreenTelemetryPayload ComputeTelemetry()
+    public ScreenTelemetryPayload ComputeTelemetry(string engineName)
     {
         int fps = Interlocked.Exchange(ref _framesSentInterval, 0);
         int dropped = Interlocked.Exchange(ref _framesDroppedInterval, 0);
         long bytesSec = Interlocked.Exchange(ref _bytesSentInterval, 0);
+        long sendMs = _lastSendDurationMs;
+
+        // Lightweight adaptive bitrate (ABR)
+        float targetScale = Math.Clamp(Config.Scale, 0.25f, 1.0f);
+        int targetQuality = Math.Clamp(Config.Quality, 10, 100);
+        float minScale = Math.Min(MinAdaptiveScale, targetScale);
+        int minQuality = Math.Min(MinAdaptiveQuality, targetQuality);
+
+        if (sendMs > 120 || dropped > 2)
+        {
+            _healthyTicks = 0;
+            EffectiveQuality = Math.Max(minQuality, EffectiveQuality - 10);
+            if (EffectiveQuality <= minQuality || sendMs > 200)
+            {
+                EffectiveScale = Math.Max(minScale, (float)Math.Round(EffectiveScale - 0.1f, 2));
+            }
+        }
+        else if (fps > 0 && sendMs < 40 && dropped == 0)
+        {
+            _healthyTicks++;
+            if (_healthyTicks >= 3)
+            {
+                _healthyTicks = 0;
+                if (EffectiveQuality < targetQuality)
+                {
+                    EffectiveQuality = Math.Min(targetQuality, EffectiveQuality + 5);
+                }
+                else if (EffectiveScale < targetScale)
+                {
+                    EffectiveScale = Math.Min(targetScale, (float)Math.Round(EffectiveScale + 0.05f, 2));
+                }
+            }
+        }
+        else
+        {
+            _healthyTicks = 0;
+        }
 
         double mbMin = (bytesSec * 60.0) / (1024.0 * 1024.0);
         double gbHour = (mbMin * 60.0) / 1024.0;
@@ -330,7 +422,11 @@ public class ClientStreamSession : IDisposable
             QueueDepth = LatestUnsentPacket != null ? 1 : 0,
             CaptureDurationMs = _lastCaptureDurationMs,
             EncodeDurationMs = _lastEncodeDurationMs,
-            SendDurationMs = _lastSendDurationMs
+            SendDurationMs = sendMs,
+            Engine = engineName,
+            EffectiveScale = EffectiveScale,
+            EffectiveQuality = EffectiveQuality,
+            MonitorIndex = Config.MonitorIndex
         };
     }
 
