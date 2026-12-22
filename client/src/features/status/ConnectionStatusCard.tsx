@@ -92,7 +92,7 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
     const pointer = wsClient.getPointerDiagnostics();
     const diagnostics = [
       'Remote Suite connection diagnostics',
-      'Client version: 1.4',
+      'Client version: 2.0',
       `Time: ${new Date().toISOString()}`,
       `Status: ${status}`,
       `Profile: ${activeProfile}`,
@@ -171,21 +171,21 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
     switch (status) {
       case 'connected':
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0 whitespace-nowrap">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
             {t('conn.statusConnected')}
           </span>
         );
       case 'connecting':
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0 whitespace-nowrap">
             <RefreshCw className="w-3 h-3 animate-spin" />
             {t('conn.statusConnecting')}
           </span>
         );
       case 'reconnecting':
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-orange-500/10 text-orange-400 border border-orange-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-orange-500/10 text-orange-400 border border-orange-500/20 shrink-0 whitespace-nowrap">
             <RefreshCw className="w-3 h-3 animate-spin" />
             {t('conn.statusReconnecting', { count: reconnectAttempts })}
           </span>
@@ -193,7 +193,7 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
       case 'disconnected':
       default:
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20 shrink-0 whitespace-nowrap">
             <WifiOff className="w-3 h-3" />
             {t('conn.statusDisconnected')}
           </span>
@@ -231,28 +231,34 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
             <button
               type="button"
               onClick={() => handleProfileSwitch('local')}
-              className={`py-2 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              className={`py-2 px-2.5 rounded-xl text-xs font-semibold border flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 ${
                 activeProfile === 'local'
                   ? 'bg-brand-500/20 text-brand-300 border-brand-500/50 shadow-sm shadow-brand-500/10'
                   : 'bg-dark-900/70 text-slate-400 border-slate-700/70 hover:text-slate-200'
               }`}
             >
-              <Home className="w-3.5 h-3.5" />
-              <span className="truncate">{t('conn.profileLocal')}</span>
+              <span className="flex items-center gap-1.5 max-w-full">
+                <Home className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('conn.profileLocal')}</span>
+              </span>
+              <span className="text-[10px] font-normal opacity-75">LAN / .local</span>
             </button>
 
             <button
               type="button"
               onClick={() => handleProfileSwitch('remote')}
-              className={`py-2 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              className={`py-2 px-2.5 rounded-xl text-xs font-semibold border flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 ${
                 activeProfile === 'remote'
                   ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-sm shadow-cyan-500/10'
                   : 'bg-dark-900/70 text-slate-400 border-slate-700/70 hover:text-slate-200'
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span className="truncate">
-                {remoteUrl ? t('conn.profileRemote') : `${t('conn.profileRemote')} (${t('conn.profileRemoteNotSet')})`}
+              <span className="flex items-center gap-1.5 max-w-full">
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('conn.profileRemote')}</span>
+              </span>
+              <span className="text-[10px] font-normal opacity-75">
+                {remoteUrl ? 'HTTPS / VPN' : t('conn.profileRemoteNotSet')}
               </span>
             </button>
           </div>
@@ -494,7 +500,7 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
             <button
               type="button"
               onClick={handleCopyMac}
-              className="px-2.5 py-1 rounded-lg bg-dark-900 hover:bg-slate-700 text-[11px] font-semibold text-cyan-300 border border-slate-700 flex items-center gap-1 transition-colors active:scale-95"
+              className="px-2.5 py-1 rounded-lg bg-dark-900 hover:bg-slate-700 text-[11px] font-semibold text-cyan-300 border border-slate-700 flex items-center gap-1 transition-colors active:scale-95 whitespace-nowrap shrink-0"
             >
               {macCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Clipboard className="w-3 h-3" />}
               <span>{macCopied ? t('conn.wolMacCopied') : t('conn.wolCopyMac')}</span>

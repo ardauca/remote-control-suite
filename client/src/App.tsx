@@ -160,7 +160,7 @@ export const App: React.FC = () => {
             <div className="min-w-0">
               <h1 className="text-sm font-bold text-white tracking-tight flex items-center gap-1.5 leading-none truncate">
                 Remote Suite
-                <span className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded border border-slate-700/60">v1.4</span>
+                <span className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded border border-slate-700/60">v2.0</span>
               </h1>
               <p className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">{t('app.subtitle')}</p>
             </div>

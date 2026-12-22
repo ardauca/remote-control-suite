@@ -17,6 +17,7 @@ function readInitialLanguage(): Language {
 function applyHtmlLang(lang: Language) {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = lang;
+    document.title = lang === 'tr' ? 'Remote Control Suite — Uzaktan Kumanda' : 'Remote Control Suite';
   }
 }
 

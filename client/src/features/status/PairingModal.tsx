@@ -14,6 +14,19 @@ function formatPin(digits: string): string {
   return clean.length > 3 ? `${clean.slice(0, 3)} ${clean.slice(3)}` : clean;
 }
 
+function detectDefaultDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web Client';
+  const ua = navigator.userAgent;
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Edg\//i.test(ua)) return 'Edge Client';
+  if (/Chrome\//i.test(ua)) return 'Chrome Client';
+  if (/Firefox\//i.test(ua)) return 'Firefox Client';
+  if (/Safari\//i.test(ua)) return 'Safari Client';
+  return 'Web Client';
+}
+
 export const PairingModal: React.FC<PairingModalProps> = ({ isOpen, onClose }) => {
   const { t } = useTranslation();
   const {
@@ -28,9 +41,7 @@ export const PairingModal: React.FC<PairingModalProps> = ({ isOpen, onClose }) =
   } = useConnectionStore();
 
   const [pin, setPin] = useState(() => (pendingPairPin ? formatPin(pendingPairPin) : ''));
-  const [deviceLabel, setDeviceLabel] = useState(
-    typeof navigator !== 'undefined' && /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone' : 'Safari Client'
-  );
+  const [deviceLabel, setDeviceLabel] = useState(detectDefaultDeviceLabel);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [qrAutoSubmitting, setQrAutoSubmitting] = useState(false);
 
