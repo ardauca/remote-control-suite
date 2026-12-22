@@ -15,6 +15,9 @@ export function decodeBinaryFrame(buffer: ArrayBuffer): DecodedBinaryFrame | nul
 
   const flags = view.getUint8(3);
   const cursorVisible = (flags & 0x01) !== 0;
+  // Bits 2..4 of flags hold cursorShape (0..6); matches server-core BinaryFrameHeader
+  const rawShape = (flags >> 2) & 0x07;
+  const cursorShape = rawShape <= 6 ? rawShape : 0;
 
   const sequenceNumber = view.getUint32(4, false); // Big-Endian
   const desktopWidth = view.getUint16(8, false);
@@ -36,6 +39,7 @@ export function decodeBinaryFrame(buffer: ArrayBuffer): DecodedBinaryFrame | nul
     normCursorX,
     normCursorY,
     cursorVisible,
+    cursorShape,
     imageBlob
   };
 }

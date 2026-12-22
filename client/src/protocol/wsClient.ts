@@ -50,6 +50,7 @@ class WebSocketClient {
   private reconnectTimer: number | null = null;
   private handlers = new Map<string, Set<MessageHandler>>();
   private binaryHandlers = new Set<(buffer: ArrayBuffer) => void>();
+  private audioBinaryHandlers = new Set<(buffer: ArrayBuffer) => void>();
   private isManuallyClosed = false;
 
   private pointerDiagnostics = {
@@ -208,6 +209,13 @@ class WebSocketClient {
     };
   }
 
+  public onAudioBinary(handler: (buffer: ArrayBuffer) => void) {
+    this.audioBinaryHandlers.add(handler);
+    return () => {
+      this.audioBinaryHandlers.delete(handler);
+    };
+  }
+
   private handleOpen() {
     const store = useConnectionStore.getState();
     store.setStatus('connected');
@@ -222,9 +230,17 @@ class WebSocketClient {
     try {
       this.lastPongTime = Date.now(); // Any frame or message proves socket and server are alive!
 
-      // Check for binary messages (e.g. Screen Mirroring JPEG frames)
+      // Check for binary messages (Screen JPEG frames or AUD0 PCM audio packets)
       if (typeof event.data !== 'string') {
         const buffer = event.data as ArrayBuffer;
+        if (buffer.byteLength >= 4) {
+          const magic = new Uint8Array(buffer, 0, 4);
+          // "AUD0" = 0x41, 0x55, 0x44, 0x30
+          if (magic[0] === 0x41 && magic[1] === 0x55 && magic[2] === 0x44 && magic[3] === 0x30) {
+            this.audioBinaryHandlers.forEach((handler) => handler(buffer));
+            return;
+          }
+        }
         this.binaryHandlers.forEach((handler) => handler(buffer));
         return;
       }
@@ -304,6 +320,9 @@ class WebSocketClient {
       } else if (envelope.action === 'screen.telemetry') {
         const telemetry = envelope.payload as ScreenTelemetryPayload;
         useScreenStore.getState().setTelemetry(telemetry);
+      } else if (envelope.action === 'screen.monitors') {
+        const monitors = Array.isArray(envelope.payload) ? envelope.payload : [];
+        useScreenStore.getState().setMonitors(monitors);
       } else if (envelope.action === 'clipboard.state' || envelope.action === 'clipboard.changed') {
         const payload = envelope.payload as ClipboardStatePayload;
         useClipboardStore.getState().setClipboardState(payload);

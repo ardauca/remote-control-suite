@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { wsClient } from '../protocol/wsClient';
-import { ScreenStartPayload, ScreenTelemetryPayload, ScreenTouchPayload } from '../protocol/protocolTypes';
+import { ScreenMonitorInfo, ScreenStartPayload, ScreenTelemetryPayload, ScreenTouchPayload } from '../protocol/protocolTypes';
 
 export type ScreenPreset = 'mobile' | 'balanced' | 'high' | 'snapshot';
 
@@ -11,6 +11,7 @@ interface ScreenState {
   quality: number;
   scale: number;
   monitorIndex: number;
+  monitors: ScreenMonitorInfo[];
   telemetry: ScreenTelemetryPayload | null;
   zoom: number;
   panOffset: { x: number; y: number };
@@ -20,6 +21,8 @@ interface ScreenState {
   requestSnapshot: () => void;
   sendTouch: (normX: number, normY: number, type: ScreenTouchPayload['type'], button?: ScreenTouchPayload['button'], monitorIndex?: number) => void;
   setPreset: (preset: ScreenPreset) => void;
+  setMonitorIndex: (monitorIndex: number) => void;
+  setMonitors: (monitors: ScreenMonitorInfo[]) => void;
   setZoom: (zoom: number) => void;
   setPanOffset: (offset: { x: number; y: number }) => void;
   setTelemetry: (telemetry: ScreenTelemetryPayload) => void;
@@ -32,6 +35,7 @@ export const useScreenStore = create<ScreenState>((set, get) => ({
   quality: 65,
   scale: 0.75,
   monitorIndex: 0,
+  monitors: [],
   telemetry: null,
   zoom: 1.0,
   panOffset: { x: 0, y: 0 },
@@ -107,6 +111,17 @@ export const useScreenStore = create<ScreenState>((set, get) => ({
       get().requestSnapshot();
     }
   },
+
+  setMonitorIndex: (monitorIndex) => {
+    set({ monitorIndex });
+    if (get().isStreaming && get().activePreset !== 'snapshot') {
+      get().startStream({ monitorIndex });
+    } else if (get().activePreset === 'snapshot') {
+      get().requestSnapshot();
+    }
+  },
+
+  setMonitors: (monitors) => set({ monitors: Array.isArray(monitors) ? monitors : [] }),
 
   setZoom: (zoom) => set({ zoom: Math.max(1.0, Math.min(4.0, zoom)) }),
   setPanOffset: (panOffset) => set({ panOffset }),

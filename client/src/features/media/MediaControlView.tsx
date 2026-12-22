@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { useMediaStore } from '../../stores/mediaStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
+import { webrtcClient, useWebRtcStore } from '../../protocol/webrtcClient';
 import { useTranslation } from '../../i18n/useTranslation';
 import { StreamDeckGrid } from '../deck/StreamDeckGrid';
 import {
@@ -16,7 +17,11 @@ import {
   Music,
   Sliders,
   RefreshCw,
-  AppWindow
+  AppWindow,
+  Mic,
+  MicOff,
+  Headphones,
+  Info
 } from 'lucide-react';
 
 export const MediaControlView: React.FC = () => {
@@ -34,11 +39,20 @@ export const MediaControlView: React.FC = () => {
   const connectionStatus = useConnectionStore((s) => s.status);
   const isAuthenticated = useConnectionStore((s) => s.isAuthenticated);
 
+  const webrtcCaps = useWebRtcStore((s) => s.capabilities);
+  const audioOutActive = useWebRtcStore((s) => s.audioOutActive);
+  const audioOutMode = useWebRtcStore((s) => s.audioOutMode);
+  const micInActive = useWebRtcStore((s) => s.micInActive);
+  const audioError = useWebRtcStore((s) => s.audioError);
+
   // Poll / request state on mount and when connection/auth becomes active
   useEffect(() => {
     if (connectionStatus === 'connected' && isAuthenticated) {
       wsClient.send('command', 'volume.requestState', {});
       wsClient.send('command', 'media.requestNowPlaying', {});
+      webrtcClient.requestCapabilities();
+    } else if (connectionStatus !== 'connected') {
+      webrtcClient.stopAll();
     }
   }, [connectionStatus, isAuthenticated]);
 
@@ -188,6 +202,72 @@ export const MediaControlView: React.FC = () => {
 
       {/* 3. Customizable Stream Deck Grid */}
       <StreamDeckGrid />
+
+      {/* 3b. Live Two-Way Audio (PC ↔ iPhone) */}
+      <div className="shrink-0 bg-dark-800/80 rounded-3xl p-4 border border-slate-700/60 shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-200 uppercase tracking-wider">
+            <Headphones className="w-4 h-4 text-cyan-400" />
+            <span>{t('audio.cardTitle')}</span>
+          </div>
+          {audioOutActive && (
+            <span className="text-[10px] font-mono text-emerald-400">
+              {audioOutMode === 'webrtc' ? t('audio.listeningWebRtc') : t('audio.listeningPcm')}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if ('vibrate' in navigator) navigator.vibrate(10);
+              if (audioOutActive) webrtcClient.stopAudioOut();
+              else webrtcClient.startAudioOut();
+            }}
+            className={`py-2.5 px-3 rounded-2xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+              audioOutActive
+                ? 'bg-emerald-500 text-white border-emerald-400 shadow-md shadow-emerald-500/25'
+                : 'bg-dark-900 text-slate-200 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            {audioOutActive ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+            <span className="truncate">{audioOutActive ? t('audio.stopListen') : t('audio.listenPc')}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={webrtcCaps !== null && !webrtcCaps.micInSupported && !micInActive}
+            onClick={() => {
+              if ('vibrate' in navigator) navigator.vibrate(10);
+              if (micInActive) webrtcClient.stopMicIn();
+              else webrtcClient.startMicIn();
+            }}
+            className={`py-2.5 px-3 rounded-2xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-45 ${
+              micInActive
+                ? 'bg-rose-500 text-white border-rose-400 shadow-md shadow-rose-500/25 animate-pulse'
+                : 'bg-dark-900 text-slate-200 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            {micInActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4 text-slate-400" />}
+            <span className="truncate">{micInActive ? t('audio.micActive') : t('audio.micBtn')}</span>
+          </button>
+        </div>
+
+        {webrtcCaps && !webrtcCaps.micInSupported && (
+          <div className="flex items-start gap-1.5 text-[10px] text-slate-400 bg-dark-900/70 rounded-xl px-2.5 py-2 border border-slate-700/60">
+            <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+            <span>{t('audio.vbCableHint')}</span>
+          </div>
+        )}
+
+        {audioError === 'secure_context' && (
+          <div className="flex items-start gap-1.5 text-[10px] text-amber-300 bg-amber-500/10 rounded-xl px-2.5 py-2 border border-amber-500/30">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{t('audio.secureContextHint')}</span>
+          </div>
+        )}
+      </div>
 
       {/* 4. Master Volume Card */}
       <div className="shrink-0 bg-dark-800/80 rounded-3xl p-5 border border-slate-700/60 shadow-xl space-y-4">

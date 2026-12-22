@@ -1,4 +1,4 @@
-const CACHE_NAME = 'remote-suite-v11';
+const CACHE_NAME = 'remote-suite-v12';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

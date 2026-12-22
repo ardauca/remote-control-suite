@@ -178,6 +178,10 @@ export interface ScreenTelemetryPayload {
   captureDurationMs: number;
   encodeDurationMs?: number;
   sendDurationMs: number;
+  engine?: string;
+  effectiveScale?: number;
+  effectiveQuality?: number;
+  monitorIndex?: number;
 }
 
 export interface ScreenMonitorInfo {
@@ -195,7 +199,29 @@ export interface DecodedBinaryFrame {
   normCursorX: number; // 0.0 - 1.0
   normCursorY: number; // 0.0 - 1.0
   cursorVisible: boolean;
+  cursorShape: number; // 0=arrow, 1=ibeam, 2=hand, 3=wait, 4=resizeNS, 5=resizeEW, 6=crosshair
   imageBlob: Blob;
+}
+
+// WebRTC & Audio Payloads (Wave 4)
+export interface WebRtcCapabilitiesPayload {
+  videoSupported: boolean;
+  videoCodec?: string | null;
+  audioOutSupported: boolean;
+  micInSupported: boolean;
+  virtualMicDevice?: string | null;
+  reason?: string | null;
+}
+
+export interface WebRtcSdpPayload {
+  type: 'offer' | 'answer';
+  sdp: string;
+}
+
+export interface WebRtcIceCandidatePayload {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
 }
 
 // Clipboard Sync (Wave 3)
