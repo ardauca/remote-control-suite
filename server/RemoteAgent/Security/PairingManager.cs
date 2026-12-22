@@ -410,6 +410,29 @@ public class PairingManager
                     {
                         _pairedDevices.Clear();
                         _pairedDevices.AddRange(list);
+
+                        int upgradedCount = 0;
+                        foreach (var device in _pairedDevices)
+                        {
+                            device.Capabilities ??= new List<string>();
+                            bool changed = false;
+                            foreach (var cap in SecurityCapabilities.All)
+                            {
+                                if (!device.Capabilities.Any(c => c.Equals(cap, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    device.Capabilities.Add(cap);
+                                    changed = true;
+                                }
+                            }
+                            if (changed) upgradedCount++;
+                        }
+
+                        if (upgradedCount > 0)
+                        {
+                            SavePairingsInternal();
+                            _logger.LogInformation("Auto-upgraded capabilities for {Count} saved paired device(s).", upgradedCount);
+                        }
+
                         _logger.LogInformation("Loaded {Count} paired devices from storage.", _pairedDevices.Count);
                     }
                 }

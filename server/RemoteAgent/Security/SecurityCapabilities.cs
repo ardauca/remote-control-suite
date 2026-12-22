@@ -7,6 +7,10 @@ public static class SecurityCapabilities
     public const string VolumeControl = "volume.control";
     public const string PowerControl = "power.control";
     public const string ScreenRead = "screen.read";
+    public const string ClipboardSync = "clipboard.sync";
+    public const string FilesTransfer = "files.transfer";
+    public const string DeckControl = "deck.control";
+    public const string SystemInspect = "system.inspect";
 
     public static readonly IReadOnlyList<string> All = new[]
     {
@@ -14,7 +18,11 @@ public static class SecurityCapabilities
         MediaControl,
         VolumeControl,
         PowerControl,
-        ScreenRead
+        ScreenRead,
+        ClipboardSync,
+        FilesTransfer,
+        DeckControl,
+        SystemInspect
     };
 
     public static string? MapActionToCapability(string action)
@@ -48,6 +56,28 @@ public static class SecurityCapabilities
                 return InputControl;
             }
             return ScreenRead;
+        }
+
+        if (action.StartsWith("clipboard.", StringComparison.OrdinalIgnoreCase))
+        {
+            return ClipboardSync;
+        }
+
+        if (action.StartsWith("files.", StringComparison.OrdinalIgnoreCase))
+        {
+            return FilesTransfer;
+        }
+
+        if (action.StartsWith("deck.", StringComparison.OrdinalIgnoreCase))
+        {
+            return DeckControl;
+        }
+
+        if (action.StartsWith("windows.", StringComparison.OrdinalIgnoreCase) ||
+            action.StartsWith("telemetry.", StringComparison.OrdinalIgnoreCase) ||
+            action.StartsWith("display.", StringComparison.OrdinalIgnoreCase))
+        {
+            return SystemInspect;
         }
 
         return null;

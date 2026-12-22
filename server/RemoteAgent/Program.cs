@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -62,8 +63,17 @@ public static class Program
         builder.Services.AddSingleton<Platform.SystemControl.ISystemControlManager, Platform.SystemControl.WindowsSystemControlManager>();
         builder.Services.AddSingleton<Platform.Screen.IScreenCaptureEngine, Platform.Screen.GdiScreenCaptureEngine>();
         builder.Services.AddSingleton<Platform.Screen.ScreenStreamCoordinator>();
+        builder.Services.AddSingleton<Platform.Clipboard.WindowsClipboardManager>();
+        builder.Services.AddSingleton<Platform.Files.FileTransferService>();
+        builder.Services.AddSingleton<Platform.Deck.DeckConfigManager>();
+        builder.Services.AddSingleton<Platform.Windows.WindowManager>();
+        builder.Services.AddSingleton<Platform.Telemetry.SystemTelemetryService>();
         builder.Services.AddSingleton<Security.PairingManager>();
         builder.Services.AddSingleton<AgentWebSocketManager>();
+        builder.Services.Configure<FormOptions>(o =>
+        {
+            o.MultipartBodyLengthLimit = Platform.Files.FileTransferService.MaxUploadSizeBytes;
+        });
         if (agentOptions.EnableDiscovery)
         {
             builder.Services.AddHostedService<Network.MdnsResponderService>();
@@ -240,6 +250,170 @@ public static class Program
                 macAddress = SystemInfoHelper.GetPrimaryMacAddress(),
                 language = agentOptions.Language
             });
+        });
+
+        // Helper to authenticate Bearer / ?token= requests and enforce capability checks
+        static int AuthorizeHttpRequest(
+            HttpContext context,
+            Security.PairingManager pairingManager,
+            AgentOptions options,
+            string? requiredCapability)
+        {
+            string? token = null;
+            var authHeader = context.Request.Headers["Authorization"].ToString();
+            if (!string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                token = authHeader.Substring(7).Trim();
+            }
+            else if (context.Request.Query.TryGetValue("token", out var qToken))
+            {
+                token = qToken.ToString();
+            }
+
+            if (string.IsNullOrEmpty(token))
+            {
+                return StatusCodes.Status401Unauthorized;
+            }
+
+            var remoteIp = context.Connection.RemoteIpAddress;
+            if (remoteIp != null && remoteIp.IsIPv4MappedToIPv6)
+            {
+                remoteIp = remoteIp.MapToIPv4();
+            }
+            var clientIp = remoteIp?.ToString();
+
+            if (pairingManager.ValidateToken(token, out var pairedDevice, clientIp))
+            {
+                if (requiredCapability != null &&
+                    pairedDevice != null &&
+                    !pairedDevice.Capabilities.Any(c => c.Equals(requiredCapability, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return StatusCodes.Status403Forbidden;
+                }
+                return StatusCodes.Status200OK;
+            }
+
+            if (!string.IsNullOrEmpty(options.AuthToken) && token == options.AuthToken)
+            {
+                return StatusCodes.Status200OK;
+            }
+
+            return StatusCodes.Status401Unauthorized;
+        }
+
+        // File Transfer endpoints (Secured with pairing token + files.transfer capability)
+        app.MapGet("/api/files/roots", (
+            HttpContext context,
+            Platform.Files.FileTransferService fileService,
+            Security.PairingManager pairingManager,
+            IOptions<AgentOptions> options) =>
+        {
+            int authStatus = AuthorizeHttpRequest(context, pairingManager, options.Value, Security.SecurityCapabilities.FilesTransfer);
+            if (authStatus != StatusCodes.Status200OK)
+            {
+                return Results.StatusCode(authStatus);
+            }
+
+            return Results.Ok(fileService.GetRoots());
+        });
+
+        app.MapGet("/api/files/list", (
+            HttpContext context,
+            Platform.Files.FileTransferService fileService,
+            Security.PairingManager pairingManager,
+            IOptions<AgentOptions> options) =>
+        {
+            int authStatus = AuthorizeHttpRequest(context, pairingManager, options.Value, Security.SecurityCapabilities.FilesTransfer);
+            if (authStatus != StatusCodes.Status200OK)
+            {
+                return Results.StatusCode(authStatus);
+            }
+
+            var root = context.Request.Query["root"].ToString();
+            var subPath = context.Request.Query["subPath"].ToString();
+            if (!fileService.TryListDirectory(root, subPath, out var listResponse, out var statusCode, out var error))
+            {
+                return Results.Json(new { error }, statusCode: statusCode);
+            }
+
+            return Results.Ok(listResponse);
+        });
+
+        app.MapPost("/api/files/upload", async (
+            HttpContext context,
+            Platform.Files.FileTransferService fileService,
+            Security.PairingManager pairingManager,
+            IOptions<AgentOptions> options,
+            CancellationToken ct) =>
+        {
+            int authStatus = AuthorizeHttpRequest(context, pairingManager, options.Value, Security.SecurityCapabilities.FilesTransfer);
+            if (authStatus != StatusCodes.Status200OK)
+            {
+                return Results.StatusCode(authStatus);
+            }
+
+            var maxBodyFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (maxBodyFeature != null && !maxBodyFeature.IsReadOnly)
+            {
+                maxBodyFeature.MaxRequestBodySize = Platform.Files.FileTransferService.MaxUploadSizeBytes;
+            }
+
+            if (!context.Request.HasFormContentType)
+            {
+                return Results.BadRequest(new { error = "Expected multipart/form-data upload." });
+            }
+
+            IFormCollection form;
+            try
+            {
+                form = await context.Request.ReadFormAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = $"Invalid upload form data: {ex.Message}" });
+            }
+
+            if (form.Files.Count == 0)
+            {
+                return Results.BadRequest(new { error = "No files provided." });
+            }
+
+            var uploaded = new List<Network.Protocol.UploadedFileInfo>();
+            foreach (var file in form.Files)
+            {
+                if (file.Length > Platform.Files.FileTransferService.MaxUploadSizeBytes)
+                {
+                    return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                }
+
+                await using var stream = file.OpenReadStream();
+                var saved = await fileService.SaveUploadAsync(file.FileName, stream, ct);
+                uploaded.Add(saved);
+            }
+
+            return Results.Ok(new Network.Protocol.FileUploadResponse { Uploaded = uploaded });
+        }).DisableAntiforgery();
+
+        app.MapGet("/api/files/download", (
+            HttpContext context,
+            Platform.Files.FileTransferService fileService,
+            Security.PairingManager pairingManager,
+            IOptions<AgentOptions> options) =>
+        {
+            int authStatus = AuthorizeHttpRequest(context, pairingManager, options.Value, Security.SecurityCapabilities.FilesTransfer);
+            if (authStatus != StatusCodes.Status200OK)
+            {
+                return Results.StatusCode(authStatus);
+            }
+
+            var root = context.Request.Query["root"].ToString();
+            var subPath = context.Request.Query["subPath"].ToString();
+            if (!fileService.TryResolveDownloadFile(root, subPath, out var fullPath, out var fileName, out var statusCode, out var error))
+            {
+                return Results.Json(new { error }, statusCode: statusCode);
+            }
+
+            return Results.File(fullPath, "application/octet-stream", fileDownloadName: fileName, enableRangeProcessing: true);
         });
 
         // Screen Snapshot endpoint (Secured with cryptographic pairing token or Bearer header)
