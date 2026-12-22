@@ -11,16 +11,25 @@ import { KeyboardControlBar } from './features/keyboard/KeyboardControlBar';
 import { ScreenView } from './features/screen/ScreenView';
 import { MediaControlView } from './features/media/MediaControlView';
 import { PowerSystemView } from './features/power/PowerSystemView';
+import { FileTransferView } from './features/files/FileTransferView';
+import { WindowSwitcherView } from './features/windows/WindowSwitcherView';
+import { SystemMonitorView } from './features/telemetry/SystemMonitorView';
 import {
   Smartphone,
-  CheckCircle,
   ShieldCheck,
-  ShieldAlert
+  ShieldAlert,
+  FolderOpen,
+  AppWindow,
+  Cpu,
+  Power
 } from 'lucide-react';
+
+type ToolsSubTab = 'files' | 'windows' | 'system' | 'power';
 
 export const App: React.FC = () => {
   const { t, language, toggleLanguage } = useTranslation();
   const [activeTab, setActiveTab] = useState<TabType>('remote');
+  const [toolsSubTab, setToolsSubTab] = useState<ToolsSubTab>('files');
   const [isPairingOpen, setIsPairingOpen] = useState(false);
   const [autoFocusKeyboard, setAutoFocusKeyboard] = useState(false);
   const [keyboardOpenedFromScreen, setKeyboardOpenedFromScreen] = useState(false);
@@ -243,49 +252,59 @@ export const App: React.FC = () => {
       }`}>
         {activeTab === 'more' && (
           <div className="max-w-md mx-auto space-y-4">
-            <FeatureAccessGate onPair={() => setIsPairingOpen(true)}>
-              <PowerSystemView />
-            </FeatureAccessGate>
-
-            <ConnectionStatusCard onPair={() => setIsPairingOpen(true)} />
-
-            <div className="bg-dark-800/50 rounded-2xl p-4 border border-slate-800 text-xs space-y-3">
-              <h3 className="font-semibold text-slate-200 flex items-center gap-1.5">
-                {isAuthenticated
-                  ? <CheckCircle className="w-4 h-4 text-emerald-400" />
-                  : <ShieldAlert className="w-4 h-4 text-amber-400" />}
-                {isAuthenticated ? t('app.readyTitle') : t('app.getStartedTitle')}
-              </h3>
-              {isAuthenticated ? (
-                <>
-                  <p className="text-slate-400">{t('app.chooseControl')}</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {([
-                      ['remote', t('nav.touchpad'), t('app.cardTouchpadDesc')],
-                      ['keyboard', t('nav.keyboard'), t('app.cardKeyboardDesc')],
-                      ['screen', t('nav.screen'), t('app.cardScreenDesc')],
-                      ['media', t('nav.media'), t('app.cardMediaDesc')],
-                    ] as const).map(([tab, title, description]) => (
-                      <button
-                        key={tab}
-                        type="button"
-                        onClick={() => handleTabChange(tab)}
-                        className="rounded-xl border border-slate-700/80 bg-dark-900/70 p-3 text-left transition-colors hover:border-brand-500/50 hover:bg-dark-900"
-                      >
-                        <span className="block font-semibold text-slate-100">{title}</span>
-                        <span className="mt-1 block text-[10px] leading-relaxed text-slate-400">{description}</span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <ol className="space-y-2 text-slate-400">
-                  <li><span className="mr-2 font-semibold text-brand-400">1.</span>{t('app.step1')}</li>
-                  <li><span className="mr-2 font-semibold text-brand-400">2.</span>{t('app.step2')}</li>
-                  <li><span className="mr-2 font-semibold text-brand-400">3.</span>{t('app.step3')}</li>
-                </ol>
-              )}
+            {/* Tools Sub-Tabs: Dosyalar | Pencereler | Sistem | Güç & Bağlantı */}
+            <div className="grid grid-cols-4 gap-1 bg-dark-800/90 p-1 rounded-2xl border border-slate-700/70">
+              {([
+                { id: 'files', label: t('tools.files'), icon: FolderOpen },
+                { id: 'windows', label: t('tools.windows'), icon: AppWindow },
+                { id: 'system', label: t('tools.system'), icon: Cpu },
+                { id: 'power', label: t('tools.power'), icon: Power }
+              ] as const).map((sub) => {
+                const Icon = sub.icon;
+                const active = toolsSubTab === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      if ('vibrate' in navigator) navigator.vibrate(6);
+                      setToolsSubTab(sub.id);
+                    }}
+                    className={`py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all active:scale-95 ${
+                      active
+                        ? 'bg-brand-500 text-white shadow-md shadow-brand-500/25'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span className="truncate max-w-full leading-tight">{sub.label}</span>
+                  </button>
+                );
+              })}
             </div>
+
+            {toolsSubTab === 'power' ? (
+              <div className="space-y-4">
+                <FeatureAccessGate onPair={() => setIsPairingOpen(true)}>
+                  <PowerSystemView />
+                </FeatureAccessGate>
+
+                <ConnectionStatusCard onPair={() => setIsPairingOpen(true)} />
+              </div>
+            ) : (status !== 'connected' || !isAuthenticated) ? (
+              <div className="space-y-4">
+                <FeatureAccessGate onPair={() => setIsPairingOpen(true)}>
+                  <div />
+                </FeatureAccessGate>
+                <ConnectionStatusCard onPair={() => setIsPairingOpen(true)} />
+              </div>
+            ) : (
+              <>
+                {toolsSubTab === 'files' && <FileTransferView />}
+                {toolsSubTab === 'windows' && <WindowSwitcherView />}
+                {toolsSubTab === 'system' && <SystemMonitorView />}
+              </>
+            )}
           </div>
         )}
 

@@ -1,30 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useMediaStore } from '../../stores/mediaStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
 import { useTranslation } from '../../i18n/useTranslation';
-import { 
-  Play, 
-  Pause, 
-  SkipBack, 
-  SkipForward, 
-  Square, 
-  Volume2, 
-  VolumeX, 
-  Volume1, 
-  Music, 
-  Sliders, 
+import { StreamDeckGrid } from '../deck/StreamDeckGrid';
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Square,
+  Volume2,
+  VolumeX,
+  Volume1,
+  Music,
+  Sliders,
   RefreshCw,
-  AppWindow,
-  Globe,
-  FileText,
-  Calculator,
-  Folder,
-  Activity,
-  Terminal,
-  MessageSquare,
-  Sparkles,
-  Check
+  AppWindow
 } from 'lucide-react';
 
 export const MediaControlView: React.FC = () => {
@@ -41,7 +33,6 @@ export const MediaControlView: React.FC = () => {
 
   const connectionStatus = useConnectionStore((s) => s.status);
   const isAuthenticated = useConnectionStore((s) => s.isAuthenticated);
-  const [launchedApp, setLaunchedApp] = useState<string | null>(null);
 
   // Poll / request state on mount and when connection/auth becomes active
   useEffect(() => {
@@ -76,15 +67,6 @@ export const MediaControlView: React.FC = () => {
     if ('vibrate' in navigator) {
       navigator.vibrate(15);
     }
-  };
-
-  const handleLaunchApp = (appId: string, appName: string) => {
-    if ('vibrate' in navigator) navigator.vibrate(15);
-    wsClient.send('command', 'system.launchApp', { app: appId });
-    setLaunchedApp(appName);
-    window.setTimeout(() => {
-      setLaunchedApp(null);
-    }, 2500);
   };
 
   return (
@@ -204,48 +186,8 @@ export const MediaControlView: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Quick App Launcher */}
-      <div className="shrink-0 bg-dark-800/80 rounded-3xl p-4 border border-slate-700/60 shadow-xl space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-200 uppercase tracking-wider">
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            {t('media.launcher')}
-          </div>
-          {launchedApp && (
-            <span className="text-[11px] font-medium text-emerald-400 animate-fadeIn flex items-center gap-1">
-              <Check className="w-3.5 h-3.5" />
-              {t('media.opening', { app: launchedApp })}
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-4 gap-2">
-          {[
-            { id: 'chrome', name: 'Chrome', icon: Globe, color: 'text-amber-400 hover:border-amber-500/50' },
-            { id: 'ytmusic', name: 'YT Music', icon: Music, color: 'text-rose-400 hover:border-rose-500/50' },
-            { id: 'notepad', name: t('media.appNotepad'), icon: FileText, color: 'text-sky-400 hover:border-sky-500/50' },
-            { id: 'calc', name: t('media.appCalc'), icon: Calculator, color: 'text-purple-400 hover:border-purple-500/50' },
-            { id: 'explorer', name: t('media.appExplorer'), icon: Folder, color: 'text-yellow-400 hover:border-yellow-500/50' },
-            { id: 'taskmanager', name: t('media.appTaskMgr'), icon: Activity, color: 'text-rose-400 hover:border-rose-500/50' },
-            { id: 'terminal', name: 'Terminal', icon: Terminal, color: 'text-slate-200 hover:border-slate-500/50' },
-            { id: 'discord', name: 'Discord', icon: MessageSquare, color: 'text-indigo-400 hover:border-indigo-500/50' },
-          ].map((app) => {
-            const Icon = app.icon;
-            return (
-              <button
-                key={app.id}
-                onClick={() => handleLaunchApp(app.id, app.name)}
-                className={`h-16 rounded-2xl bg-dark-900 border border-slate-700/80 flex flex-col items-center justify-center gap-1 transition-all active:scale-90 shadow-md ${app.color}`}
-                title={`Launch ${app.name}`}
-                aria-label={`Launch ${app.name}`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] font-semibold text-slate-300 truncate max-w-[90%]">{app.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {/* 3. Customizable Stream Deck Grid */}
+      <StreamDeckGrid />
 
       {/* 4. Master Volume Card */}
       <div className="shrink-0 bg-dark-800/80 rounded-3xl p-5 border border-slate-700/60 shadow-xl space-y-4">

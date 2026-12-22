@@ -43,6 +43,7 @@ export interface MouseClickPayload {
 export interface MouseScrollPayload {
   dx: number;
   dy: number;
+  precise?: boolean;
 }
 
 // Keyboard Payloads
@@ -97,15 +98,15 @@ export interface MediaNowPlayingPayload {
 }
 
 // Power & System Controls (Phase 6)
-export type PowerActionType = 
-  | 'lock' 
-  | 'sleep' 
-  | 'displayOff' 
-  | 'taskManager' 
-  | 'showDesktop' 
-  | 'taskView' 
+export type PowerActionType =
+  | 'lock'
+  | 'sleep'
+  | 'displayOff'
+  | 'taskManager'
+  | 'showDesktop'
+  | 'taskView'
   | 'screenshot'
-  | 'shutdown' 
+  | 'shutdown'
   | 'restart';
 
 export interface PowerActionPayload {
@@ -164,6 +165,7 @@ export interface ScreenTouchPayload {
   normY: number;
   type: 'click' | 'double' | 'right' | 'down' | 'up' | 'move';
   button?: 'left' | 'right' | 'middle';
+  monitorIndex?: number;
 }
 
 export interface ScreenTelemetryPayload {
@@ -194,6 +196,116 @@ export interface DecodedBinaryFrame {
   normCursorY: number; // 0.0 - 1.0
   cursorVisible: boolean;
   imageBlob: Blob;
+}
+
+// Clipboard Sync (Wave 3)
+export interface ClipboardStatePayload {
+  text: string;
+  updatedAt?: string | number;
+  truncated?: boolean;
+}
+
+export interface ClipboardSetPayload {
+  text: string;
+  paste?: boolean;
+}
+
+// Stream Deck (Wave 3)
+export type DeckItemType = 'app' | 'url' | 'shortcut' | 'media' | 'power';
+
+export interface DeckItem {
+  id: string;
+  title: string;
+  icon: string;
+  color: string;
+  type: DeckItemType;
+  target: string;
+}
+
+export interface DeckStatePayload {
+  items: DeckItem[];
+}
+
+export interface DeckExecutedPayload {
+  id: string;
+  ok: boolean;
+  message?: string;
+}
+
+// Window Switcher (Wave 3)
+export interface WindowItem {
+  hwnd: string;
+  pid: number;
+  title: string;
+  processName: string;
+  isMinimized: boolean;
+  isMaximized: boolean;
+  isForeground: boolean;
+}
+
+export interface WindowsStatePayload {
+  windows: WindowItem[];
+}
+
+// System Telemetry & Brightness (Wave 3)
+export interface DiskTelemetryItem {
+  name: string;
+  label?: string;
+  totalGb: number;
+  freeGb: number;
+  usedGb?: number;
+  usedPercent?: number;
+}
+
+export interface SystemTelemetryStatePayload {
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  netRxKbps: number;
+  netTxKbps: number;
+  uptimeSeconds: number;
+  gpuName?: string | null;
+  gpuPercent?: number | null;
+  brightness?: number | null;
+  brightnessSupported?: boolean;
+  disks: DiskTelemetryItem[];
+}
+
+// File Transfer (Wave 3 HTTP API)
+export interface FileRootItem {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface FileRootsResponse {
+  roots: FileRootItem[];
+  uploadDir: string;
+}
+
+export interface FileEntryItem {
+  name: string;
+  isDir: boolean;
+  sizeBytes: number;
+  modifiedAt: string;
+  relPath: string;
+}
+
+export interface FileListResponse {
+  root: string;
+  subPath: string;
+  entries: FileEntryItem[];
+}
+
+export interface FileUploadResultItem {
+  name: string;
+  sizeBytes: number;
+  relPath: string;
+}
+
+export interface FileUploadResponse {
+  uploaded: FileUploadResultItem[];
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';

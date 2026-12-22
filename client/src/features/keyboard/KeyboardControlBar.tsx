@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { wsClient } from '../../protocol/wsClient';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { useTranslation } from '../../i18n/useTranslation';
+import { ClipboardCard } from '../clipboard/ClipboardCard';
 import { 
   DEFAULT_SHORTCUTS, 
   MacroManager, 
@@ -544,6 +545,9 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
           ))}
         </div>
       </div>
+
+      {/* 7. Compact Clipboard Sync Card */}
+      <ClipboardCard compact />
     </div>
   );
 };

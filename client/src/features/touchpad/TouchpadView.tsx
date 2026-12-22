@@ -11,7 +11,8 @@ import {
   ChevronUp,
   ChevronDown,
   Lock,
-  Unlock
+  Unlock,
+  ClipboardPaste
 } from 'lucide-react';
 
 type ScrollDirection = 'natural' | 'classic';
@@ -83,6 +84,7 @@ export const TouchpadView: React.FC = () => {
 
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showGestureHelp, setShowGestureHelp] = useState<boolean>(false);
+  const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
   const [isDragLocked, setIsDragLocked] = useState<boolean>(false);
   const isDragLockedRef = useRef<boolean>(false);
 
@@ -405,6 +407,28 @@ export const TouchpadView: React.FC = () => {
       pad.removeEventListener('gestureend', preventGestures);
     };
   }, []);
+
+  const handleQuickPaste = useCallback(async () => {
+    vibrate(10);
+    if (navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          wsClient.send('command', 'clipboard.set', { text, paste: true });
+          setPasteFeedback(t('tp.pasteClipboardSent'));
+        } else {
+          setPasteFeedback(t('tp.pasteClipboardEmpty'));
+        }
+        window.setTimeout(() => setPasteFeedback(null), 1600);
+        return;
+      } catch {
+        // Permission denied or non-secure context; fall back to Ctrl+V on PC
+      }
+    }
+    wsClient.send('command', 'keyboard.shortcut', { keys: ['CTRL', 'V'] });
+    setPasteFeedback(t('tp.pasteClipboardSent'));
+    window.setTimeout(() => setPasteFeedback(null), 1600);
+  }, [t]);
 
   const handleResetSettings = useCallback(() => {
     vibrate(10);
@@ -834,6 +858,17 @@ export const TouchpadView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleQuickPaste}
+              className="px-2.5 py-2 rounded-xl text-[11px] font-semibold bg-dark-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 flex items-center gap-1 transition-colors active:scale-95"
+              title={t('tp.pasteClipboardAria')}
+              aria-label={t('tp.pasteClipboardAria')}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>{pasteFeedback ?? t('tp.pasteClipboard')}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
