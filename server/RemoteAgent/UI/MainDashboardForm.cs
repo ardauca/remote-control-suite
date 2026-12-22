@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Media;
 using System.Net.NetworkInformation;
@@ -23,12 +24,16 @@ public class MainDashboardForm : Form
     private readonly AgentWebSocketManager _wsManager;
     private readonly PairingManager _pairingManager;
     private readonly IHostApplicationLifetime _lifetime;
+    private readonly UpdateCheckerService? _updateChecker;
 
     private readonly bool _startInTray;
     private bool _allowVisible = true;
     private bool _isExplicitExit = false;
     private bool _isTurkish = true;
     private bool _qrUseRemote = false;
+    private bool _suppressElevatedCheckEvent = false;
+    private bool _isRunningAsAdmin = false;
+    private UpdateStatus? _latestUpdateStatus;
 
     private readonly CancellationTokenSource _formCts = new();
     private readonly SemaphoreSlim _approvalLock = new(1, 1);
@@ -45,8 +50,12 @@ public class MainDashboardForm : Form
     private ToolStripMenuItem _trayPinItem = null!;
     private ToolStripMenuItem _trayExitItem = null!;
 
+    private TableLayoutPanel _mainLayout = null!;
     private Label _statusLabel = null!;
+    private Label _adminBadgeLabel = null!;
     private Button _langToggleBtn = null!;
+    private Panel _updateBannerPanel = null!;
+    private LinkLabel _updateLinkLabel = null!;
 
     private Label _localUrlTitleLabel = null!;
     private TextBox _urlTextBox = null!;
@@ -64,6 +73,7 @@ public class MainDashboardForm : Form
     private Label _macLabel = null!;
     private Button _copyMacBtn = null!;
     private CheckBox _startupCheck = null!;
+    private CheckBox _elevatedStartupCheck = null!;
     private Label _securityInfoLabel = null!;
 
     private Label _qrTitleLabel = null!;
@@ -117,14 +127,18 @@ public class MainDashboardForm : Form
         AgentWebSocketManager wsManager,
         PairingManager pairingManager,
         IHostApplicationLifetime lifetime,
-        bool startInTray = false)
+        bool startInTray = false,
+        UpdateCheckerService? updateChecker = null)
     {
         _options = options.Value;
         _wsManager = wsManager;
         _pairingManager = pairingManager;
         _lifetime = lifetime;
         _startInTray = startInTray;
+        _updateChecker = updateChecker;
         _allowVisible = !startInTray;
+        _isRunningAsAdmin = ElevatedStartupHelper.IsRunningAsAdmin();
+        _latestUpdateStatus = _updateChecker?.Status;
 
         var configuredLang = (_options.Language ?? "tr").Trim().ToLowerInvariant();
         _isTurkish = !configuredLang.StartsWith("en", StringComparison.Ordinal);
@@ -137,15 +151,20 @@ public class MainDashboardForm : Form
         _wsManager.ActiveConnectionsChanged += OnActiveConnectionsChanged;
         _pairingManager.PairingStateChanged += OnPairingStateChanged;
         _pairingManager.ApprovalHandler = HandleApprovalRequestAsync;
+        if (_updateChecker != null)
+        {
+            _updateChecker.StatusChanged += OnUpdateStatusChanged;
+        }
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
 
         UpdatePairingDisplay();
         AddLog(T(
-            $"Ajan {_options.Port} portunda başlatıldı. Kalıcı URL: {SystemInfoHelper.GetPermanentUrl(_options.Port)}",
-            $"Agent started on port {_options.Port}. Permanent URL: {SystemInfoHelper.GetPermanentUrl(_options.Port)}"));
+            $"Ajan v{UpdateCheckerService.CurrentVersion} {_options.Port} portunda başlatıldı. Kalıcı URL: {SystemInfoHelper.GetPermanentUrl(_options.Port)}",
+            $"Agent v{UpdateCheckerService.CurrentVersion} started on port {_options.Port}. Permanent URL: {SystemInfoHelper.GetPermanentUrl(_options.Port)}"));
 
-        // Run Tailscale probe asynchronously so UI startup never blocks on CLI timeout
+        // Run slow OS/CLI probes asynchronously so UI startup never blocks
         _ = RefreshTailscaleAsync();
+        _ = RefreshElevatedStartupStateAsync();
 
         if (_startInTray)
         {
@@ -196,28 +215,29 @@ public class MainDashboardForm : Form
             ReshowDelay = 200
         };
 
-        Size = new Size(920, 780);
-        MinimumSize = new Size(840, 680);
+        Size = new Size(920, 810);
+        MinimumSize = new Size(840, 700);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = BgPrimary;
         ForeColor = TextPrimary;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         Icon = _appIcon ?? SystemIcons.Application;
 
-        var mainLayout = new TableLayoutPanel
+        _mainLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 6,
             Padding = new Padding(16),
             BackColor = BgPrimary
         };
-        mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));  // Header
-        mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 276)); // Connection Info + QR Card
-        mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 42));   // Devices
-        mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 58));   // Logs
-        mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));  // Footer
-        Controls.Add(mainLayout);
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));  // Header
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));   // Passive Update Banner (auto-expanded)
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 300)); // Connection Info + QR Card
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 42));   // Devices
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 58));   // Logs
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));  // Footer
+        Controls.Add(_mainLayout);
 
         // 1. Header Panel
         var headerLayout = new TableLayoutPanel
@@ -234,7 +254,7 @@ public class MainDashboardForm : Form
         var titleStack = new Panel { Dock = DockStyle.Fill };
         var titleLabel = new Label
         {
-            Text = "Remote Control Suite",
+            Text = $"Remote Control Suite v{UpdateCheckerService.CurrentVersion}",
             Font = new Font("Segoe UI", 15f, FontStyle.Bold),
             ForeColor = AccentSky,
             AutoSize = true,
@@ -251,10 +271,18 @@ public class MainDashboardForm : Form
         titleStack.Controls.Add(_statusLabel);
         headerLayout.Controls.Add(titleStack, 0, 0);
 
+        var headerRight = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 10, 0, 0)
+        };
+
         _langToggleBtn = CreateStyledButton(string.Empty, BgButton, 92, 30);
         _langToggleBtn.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        _langToggleBtn.Anchor = AnchorStyles.Right;
-        _langToggleBtn.Margin = new Padding(8, 10, 0, 0);
+        _langToggleBtn.Margin = Padding.Empty;
         _langToggleBtn.Click += (s, e) =>
         {
             _isTurkish = !_isTurkish;
@@ -262,9 +290,47 @@ public class MainDashboardForm : Form
             RefreshQrCode(force: true);
             AddLog(T("Arayüz dili Türkçe olarak değiştirildi.", "UI language switched to English."));
         };
-        headerLayout.Controls.Add(_langToggleBtn, 1, 0);
 
-        mainLayout.Controls.Add(headerLayout, 0, 0);
+        _adminBadgeLabel = new Label
+        {
+            AutoSize = false,
+            Size = new Size(92, 30),
+            Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleCenter,
+            BackColor = _isRunningAsAdmin ? BgSuccess : BgCard,
+            ForeColor = _isRunningAsAdmin ? Color.White : TextSecondary,
+            BorderStyle = BorderStyle.FixedSingle,
+            Margin = new Padding(0, 0, 8, 0)
+        };
+
+        headerRight.Controls.Add(_langToggleBtn);
+        headerRight.Controls.Add(_adminBadgeLabel);
+        headerLayout.Controls.Add(headerRight, 1, 0);
+
+        _mainLayout.Controls.Add(headerLayout, 0, 0);
+
+        // 1b. Passive GitHub Releases Update Banner (hidden unless updateAvailable)
+        _updateBannerPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(12, 74, 110), // sky-900
+            Padding = new Padding(10, 2, 10, 2),
+            Margin = new Padding(0, 0, 0, 6),
+            Visible = false
+        };
+        _updateLinkLabel = new LinkLabel
+        {
+            Dock = DockStyle.Fill,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            LinkColor = AccentSky,
+            ActiveLinkColor = Color.White,
+            VisitedLinkColor = AccentSky,
+            ForeColor = TextPrimary,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        _updateLinkLabel.LinkClicked += (s, e) => OpenUpdateReleaseUrl();
+        _updateBannerPanel.Controls.Add(_updateLinkLabel);
+        _mainLayout.Controls.Add(_updateBannerPanel, 0, 1);
 
         // 2. Info Card + Live QR Card
         _lastIps = SystemInfoHelper.GetLocalIpAddresses();
@@ -289,15 +355,16 @@ public class MainDashboardForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 7,
             Margin = new Padding(0, 0, 14, 0)
         };
         leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); // Local URL
         leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 52)); // Tailscale URL
         leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 54)); // PIN
-        leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 24)); // Fallback IPs
+        leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); // Fallback IPs
         leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 28)); // WoL MAC
-        leftDetails.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // Startup + security note
+        leftDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 26)); // Startup checkboxes
+        leftDetails.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // Security note
 
         // Local URL Row
         var localRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
@@ -451,22 +518,37 @@ public class MainDashboardForm : Form
         macRow.Controls.Add(_copyMacBtn, 1, 0);
         leftDetails.Controls.Add(macRow, 0, 4);
 
-        // Startup + Security Row
-        var bottomInfoRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-        bottomInfoRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottomInfoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        // Startup Checkboxes Row (Standard + Optional UAC Elevated Scheduled Task)
+        var startupRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 2, 0, 0)
+        };
 
         _startupCheck = new CheckBox
         {
             ForeColor = TextSecondary,
             Font = new Font("Segoe UI", 8f),
             AutoSize = true,
-            Anchor = AnchorStyles.Left,
             Checked = IsStartWithWindowsEnabled(),
-            Margin = new Padding(0, 3, 12, 0)
+            Margin = new Padding(0, 2, 16, 0)
         };
         _startupCheck.CheckedChanged += (s, e) => SetStartWithWindows(_startupCheck.Checked);
-        bottomInfoRow.Controls.Add(_startupCheck, 0, 0);
+        startupRow.Controls.Add(_startupCheck);
+
+        _elevatedStartupCheck = new CheckBox
+        {
+            ForeColor = AccentAmber,
+            Font = new Font("Segoe UI", 8f),
+            AutoSize = true,
+            Margin = new Padding(0, 2, 0, 0)
+        };
+        _elevatedStartupCheck.CheckedChanged += (s, e) => OnElevatedStartupCheckedChanged();
+        startupRow.Controls.Add(_elevatedStartupCheck);
+        leftDetails.Controls.Add(startupRow, 0, 5);
 
         _securityInfoLabel = new Label
         {
@@ -476,8 +558,7 @@ public class MainDashboardForm : Form
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true
         };
-        bottomInfoRow.Controls.Add(_securityInfoLabel, 1, 0);
-        leftDetails.Controls.Add(bottomInfoRow, 0, 5);
+        leftDetails.Controls.Add(_securityInfoLabel, 0, 6);
 
         infoCard.Controls.Add(leftDetails, 0, 0);
 
@@ -580,7 +661,7 @@ public class MainDashboardForm : Form
         qrCard.Controls.Add(qrLayout);
         infoCard.Controls.Add(qrCard, 1, 0);
 
-        mainLayout.Controls.Add(infoCard, 0, 1);
+        _mainLayout.Controls.Add(infoCard, 0, 2);
 
         // 3. Devices Container
         var devicesContainer = new TableLayoutPanel
@@ -664,7 +745,7 @@ public class MainDashboardForm : Form
         _pairedGroup.Controls.Add(pairedHeader);
         devicesContainer.Controls.Add(_pairedGroup, 1, 0);
 
-        mainLayout.Controls.Add(devicesContainer, 0, 2);
+        _mainLayout.Controls.Add(devicesContainer, 0, 3);
 
         // 4. Activity Log Group
         _logsGroup = new GroupBox
@@ -684,7 +765,7 @@ public class MainDashboardForm : Form
             HorizontalScrollbar = true
         };
         _logsGroup.Controls.Add(_logListBox);
-        mainLayout.Controls.Add(_logsGroup, 0, 3);
+        _mainLayout.Controls.Add(_logsGroup, 0, 4);
 
         // 5. Footer Buttons
         var footerPanel = new FlowLayoutPanel
@@ -705,7 +786,7 @@ public class MainDashboardForm : Form
 
         footerPanel.Controls.Add(_exitBtn);
         footerPanel.Controls.Add(_minimizeBtn);
-        mainLayout.Controls.Add(footerPanel, 0, 4);
+        _mainLayout.Controls.Add(footerPanel, 0, 5);
 
         Resize += (s, e) =>
         {
@@ -786,6 +867,16 @@ public class MainDashboardForm : Form
         _statusLabel.Text = T(
             $"● GÜVENLİ LAN SUNUCU • PORT {_options.Port}",
             $"● SECURED LAN HOST • PORT {_options.Port}");
+        _adminBadgeLabel.Text = _isRunningAsAdmin
+            ? T("● Yönetici", "● Admin")
+            : T("Standart", "Standard");
+        _toolTip.SetToolTip(
+            _adminBadgeLabel,
+            _isRunningAsAdmin
+                ? T("Ajan yükseltilmiş (UAC) yetkiyle çalışıyor — yönetici pencereleri kontrol edilebilir.",
+                    "Agent is running elevated (admin) — elevated windows can be controlled.")
+                : T("Standart kullanıcı modu — UAC pencereleri için isteğe bağlı yüksek yetkili başlatmayı açabilirsiniz.",
+                    "Standard user mode — enable optional elevated startup task to control UAC windows."));
         _langToggleBtn.Text = _isTurkish ? "TR  /  en" : "tr  /  EN";
         _toolTip.SetToolTip(_langToggleBtn, T("Dili İngilizceye çevir", "Switch language to Turkish"));
 
@@ -806,6 +897,11 @@ public class MainDashboardForm : Form
 
         _copyMacBtn.Text = T("MAC Kopyala", "Copy MAC");
         _startupCheck.Text = T("Windows ile başlat", "Start with Windows");
+        _elevatedStartupCheck.Text = T("Yüksek yetkiyle başlat (UAC)", "Start elevated (UAC Task)");
+        _toolTip.SetToolTip(
+            _elevatedStartupCheck,
+            T("Oturum açılışında Görev Zamanlayıcı ile UAC/yönetici pencerelerini de kontrol edebilmek için yüksek yetkili başlatır.",
+              "Creates a logon Scheduled Task (RL HIGHEST) so the agent can control elevated/UAC windows."));
         _securityInfoLabel.Text = T(
             "🔒 Yetkisiz bağlantılar fare, klavye, güç veya ekran erişimi yapamaz.",
             "🔒 Unauthenticated connections cannot send input, power, or view screen.");
@@ -826,6 +922,7 @@ public class MainDashboardForm : Form
         _exitBtn.Text = T("Ajanı Kapat", "Exit Agent");
 
         _hintLabel.Text = BuildHintText(_lastIps, _lastPrimaryIp);
+        UpdateBannerUi();
         UpdateRemoteUi();
         UpdateMacUi();
         UpdateQrModeButtons();
@@ -1659,6 +1756,168 @@ public class MainDashboardForm : Form
         }
     }
 
+    private void OnUpdateStatusChanged(UpdateStatus status)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+                _latestUpdateStatus = status;
+                UpdateBannerUi();
+            }));
+        }
+        catch
+        {
+            // Form may be closing
+        }
+    }
+
+    private void UpdateBannerUi()
+    {
+        bool show = _latestUpdateStatus is { UpdateAvailable: true, LatestVersion: not null };
+        _updateBannerPanel.Visible = show;
+        _mainLayout.RowStyles[1].Height = show ? 34 : 0;
+
+        if (!show)
+        {
+            return;
+        }
+
+        var latest = _latestUpdateStatus!.LatestVersion!;
+        _updateLinkLabel.Text = T(
+            $"Yeni sürüm mevcut: v{latest} (mevcut: v{UpdateCheckerService.CurrentVersion}) — GitHub Releases'ta görüntüle",
+            $"Update available: v{latest} (current: v{UpdateCheckerService.CurrentVersion}) — View on GitHub Releases");
+    }
+
+    private void OpenUpdateReleaseUrl()
+    {
+        var url = _latestUpdateStatus?.ReleaseUrl;
+        if (string.IsNullOrWhiteSpace(url) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.ToString()) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AddLog(T($"Güncelleme bağlantısı açılamadı: {ex.Message}", $"Could not open update URL: {ex.Message}"));
+        }
+    }
+
+    private async Task RefreshElevatedStartupStateAsync()
+    {
+        try
+        {
+            bool enabled = await Task.Run(ElevatedStartupHelper.IsElevatedTaskEnabled, _formCts.Token)
+                .ConfigureAwait(false);
+            if (IsDisposed || Disposing || !IsHandleCreated || _formCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+                _suppressElevatedCheckEvent = true;
+                try
+                {
+                    _elevatedStartupCheck.Checked = enabled;
+                }
+                finally
+                {
+                    _suppressElevatedCheckEvent = false;
+                }
+            }));
+        }
+        catch
+        {
+            // Non-fatal
+        }
+    }
+
+    private async void OnElevatedStartupCheckedChanged()
+    {
+        if (_suppressElevatedCheckEvent || IsDisposed)
+        {
+            return;
+        }
+
+        bool enable = _elevatedStartupCheck.Checked;
+        _elevatedStartupCheck.Enabled = false;
+
+        try
+        {
+            var result = await Task.Run(() => enable
+                ? ElevatedStartupHelper.EnableElevatedTask()
+                : ElevatedStartupHelper.DisableElevatedTask());
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (result.Success)
+            {
+                AddLog(enable
+                    ? T("Yüksek yetkili başlangıç görevi (UAC) etkinleştirildi.", "Elevated startup task (UAC) enabled.")
+                    : T("Yüksek yetkili başlangıç görevi (UAC) devre dışı bırakıldı.", "Elevated startup task (UAC) disabled."));
+                return;
+            }
+
+            // Revert checkbox state on failure or user UAC cancel
+            _suppressElevatedCheckEvent = true;
+            try
+            {
+                _elevatedStartupCheck.Checked = !enable;
+            }
+            finally
+            {
+                _suppressElevatedCheckEvent = false;
+            }
+
+            if (result.ErrorMessage == "UAC_CANCELLED")
+            {
+                AddLog(T("UAC onayı kullanıcı tarafından iptal edildi.", "UAC prompt was cancelled by user."));
+            }
+            else
+            {
+                AddLog(T(
+                    $"Görev Zamanlayıcı işlemi başarısız: {result.ErrorMessage}",
+                    $"Scheduled task update failed: {result.ErrorMessage}"));
+                MessageBox.Show(
+                    this,
+                    T($"İşlem tamamlanamadı:\n\n{result.ErrorMessage}", $"Operation failed:\n\n{result.ErrorMessage}"),
+                    T("Yüksek Yetkili Başlangıç", "Elevated Startup"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _elevatedStartupCheck.Enabled = true;
+            }
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -1666,6 +1925,10 @@ public class MainDashboardForm : Form
             NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             _wsManager.ActiveConnectionsChanged -= OnActiveConnectionsChanged;
             _pairingManager.PairingStateChanged -= OnPairingStateChanged;
+            if (_updateChecker != null)
+            {
+                _updateChecker.StatusChanged -= OnUpdateStatusChanged;
+            }
             _pairingManager.ApprovalHandler = null;
 
             _formCts.Cancel();

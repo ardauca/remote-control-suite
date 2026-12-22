@@ -29,7 +29,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            File.WriteAllText("crash.log", ex.ToString());
+            FileLoggerProvider.WriteCrashLog(ex);
             return 1;
         }
     }
@@ -49,6 +49,7 @@ public static class Program
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole();
         builder.Logging.AddDebug();
+        builder.Logging.AddProvider(new FileLoggerProvider());
 
         // 3. Kestrel Configuration (dual-stack IPv4 + IPv6 for reliable iOS .local connections)
         builder.WebHost.ConfigureKestrel(options =>
@@ -72,6 +73,8 @@ public static class Program
         builder.Services.AddSingleton<Platform.WebRtc.WebRtcSessionManager>();
         builder.Services.AddSingleton<Security.PairingManager>();
         builder.Services.AddSingleton<AgentWebSocketManager>();
+        builder.Services.AddSingleton<UpdateCheckerService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<UpdateCheckerService>());
         builder.Services.Configure<FormOptions>(o =>
         {
             o.MultipartBodyLengthLimit = Platform.Files.FileTransferService.MaxUploadSizeBytes;
@@ -173,10 +176,11 @@ public static class Program
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RemoteAgent.Program");
         var appLifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
         var wsManager = app.Services.GetRequiredService<AgentWebSocketManager>();
+        var updateChecker = app.Services.GetRequiredService<UpdateCheckerService>();
         var optionsSnapshot = app.Services.GetRequiredService<IOptions<AgentOptions>>();
 
         logger.LogInformation("=================================================");
-        logger.LogInformation(" Remote Control Suite - Windows Agent v1.0.0");
+        logger.LogInformation(" Remote Control Suite - Windows Agent v{Version}", UpdateCheckerService.CurrentVersion);
         logger.LogInformation(" Machine: {MachineName}, OS: {OS}", Environment.MachineName, SystemInfoHelper.GetOsDescription());
         logger.LogInformation(" Listening on port: {Port}", agentOptions.Port);
         logger.LogInformation("=================================================");
@@ -234,12 +238,13 @@ public static class Program
             var ips = SystemInfoHelper.GetLocalIpAddresses();
             var mdnsHost = SystemInfoHelper.GetMdnsHostname();
             var tsInfo = SystemInfoHelper.GetTailscaleInfo(agentOptions.Port);
+            var updateStatus = updateChecker.Status;
             return Results.Ok(new
             {
                 status = "ok",
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 serverName = agentOptions.ServerName,
-                version = "1.0.0",
+                version = UpdateCheckerService.CurrentVersion,
                 os = SystemInfoHelper.GetOsDescription(),
                 activeConnections = wsManager.ActiveConnectionCount,
                 localIps = ips,
@@ -250,7 +255,10 @@ public static class Program
                 tailscaleDns = tsInfo.DnsName,
                 remoteUrl = tsInfo.RemoteUrl,
                 macAddress = SystemInfoHelper.GetPrimaryMacAddress(),
-                language = agentOptions.Language
+                language = agentOptions.Language,
+                latestVersion = updateStatus.LatestVersion,
+                updateAvailable = updateStatus.UpdateAvailable,
+                updateUrl = updateStatus.ReleaseUrl
             });
         });
 
@@ -532,7 +540,7 @@ public static class Program
         // 7. Initialize Windows Forms Application & Dashboard
         ApplicationConfiguration.Initialize();
         var pairingManager = app.Services.GetRequiredService<Security.PairingManager>();
-        var mainForm = new MainDashboardForm(optionsSnapshot, wsManager, pairingManager, appLifetime, startInTray);
+        var mainForm = new MainDashboardForm(optionsSnapshot, wsManager, pairingManager, appLifetime, startInTray, updateChecker);
 
         // Start Kestrel web host synchronously before opening UI
         try

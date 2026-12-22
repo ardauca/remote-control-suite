@@ -1,4 +1,4 @@
-# iPhone → Windows Remote Control Suite
+# iPhone → Windows Remote Control Suite v2.0
 
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512bd4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 [![React 19](https://img.shields.io/badge/React-19.0-61dafb?style=flat-square&logo=react)](https://react.dev/)
@@ -6,166 +6,102 @@
 [![Vite](https://img.shields.io/badge/Vite-6.4-646cff?style=flat-square&logo=vite)](https://vitejs.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-38bdf8?style=flat-square&logo=tailwindcss)](https://tailwindcss.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20%7C%20iOS%20Safari-0078d4?style=flat-square)](https://github.com/ardauca/remote-control-suite)
-[![Security](https://img.shields.io/badge/Security-PIN%20Pairing%20%2B%20Token%20Auth-emerald?style=flat-square)](docs/PROTOCOL.md)
+[![Security](https://img.shields.io/badge/Security-QR%20%2B%20PIN%20%2B%20Approval-emerald?style=flat-square)](docs/PROTOCOL.md)
 [![License](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](LICENSE)
 
-Secure, measured, maintainable LAN-first PC remote control application for iPhone (Safari / PWA) and Windows 10/11. Zero cloud accounts, zero third-party relay servers, zero telemetry tracking, and zero subscriptions required.
+LAN-first, cloud-free PC remote control suite for iPhone (Safari / PWA) and Windows 10/11. Built for fast local discovery (`.local` mDNS), optional zero-port-forward remote access via Tailscale, Turkish/English localization, and hardened device-level security.
 
 ---
 
-## 🔒 Security Architecture & LAN Pairing
+## Key Features (v2.0)
 
-The remote control attack surface is hardened with defense-in-depth:
+### Connectivity & Discovery
+* **Permanent `.local` Address (Built-in mDNS Responder):** Connect via `http://<pc-name>.local:52520` even when DHCP changes your PC's LAN IP.
+* **Tailscale Remote Access (Optional, Free):** WireGuard-encrypted access from anywhere without router port forwarding. Includes automatic `https://<pc>.<tailnet>.ts.net` detection, `tailscale serve --bg 52520` TLS guide ([docs/REMOTE_ACCESS_TAILSCALE.md](docs/REMOTE_ACCESS_TAILSCALE.md)), and dual **Home (`.local`) / Remote (Tailscale)** profiles with auto-fallback.
+* **Wake-on-LAN Readiness:** Dashboard and phone client display the primary adapter MAC address with copy support for iOS Shortcuts / WoL apps (LAN-only; Safari PWAs cannot emit raw UDP magic packets).
+* **Custom App & PWA Icons + TR/EN UI:** Zero-dependency Turkish (default) and English localization across both the Windows dashboard and the iPhone PWA.
 
-* **Mandatory Authentication:** Every WebSocket connection must authenticate before privileged commands are executed. Unauthenticated sockets are restricted solely to `system.ping`, `auth.pair`, `auth.login`, and `auth.status`.
-* **LAN PIN Pairing Flow:**
-  1. The Windows agent generates a cryptographically random 6-digit numeric PIN on startup.
-  2. The iPhone client displays a pairing prompt upon connecting to the local IP.
-  3. The server validates the PIN using constant-time timing-safe comparisons (`CryptographicOperations.FixedTimeEquals`).
-  4. On successful pairing, the server generates a 256-bit cryptographically secure session token and stores only its SHA-256 hash in `%LocalAppData%\RemoteControlSuite\pairings.json`.
-  5. Brute-force lockout: 5 failed attempts from an IP address triggers a 5-minute lockout.
-* **Capability-Based Authorization:** Operations are partitioned into capabilities (`input.control`, `media.control`, `volume.control`, `power.control`, `screen.read`).
-* **Multi-Tier Token-Bucket Rate Limiting:**
-  * Mouse movement: 360 burst, 360 events/sec (ProMotion 120Hz optimized)
-  * Clicks & Keys: 60 burst, 40 events/sec
-  * Text & Shortcuts: 15 burst, 10 events/sec
-  * Power & Launch Commands: 2 burst, 1 per 2.5s
-  * Screen Streaming Requests: 5 burst, 4 requests/sec
-* **Input Clamping & Validation:** Strict clamping on coordinate deltas, whitelist validation for keys and mouse buttons, payload size checks, and screen parameter range enforcement.
-* **Disconnect Safety Release:** Automatically releases all remote held keyboard modifier keys (`CTRL`, `ALT`, `SHIFT`, `WIN`) and mouse buttons (`LEFT`, `RIGHT`, `MIDDLE`) whenever a client disconnects.
-* **Restrictive Private LAN CORS:** Limits HTTP access to local loopback and RFC 1918 private LAN IP ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).
-* **Restricted Snapshot Endpoint:** `/api/screen/snapshot` requires a valid `Authorization: Bearer <TOKEN>` header or authenticated token parameter.
+### 5-Tab iPhone Experience
+1. **Touchpad (`remote`):** ProMotion-tuned relative cursor control, tap-vs-hold buttons (no stuck clicks), instant 1-finger tap click, dedicated inset vertical scroll wheel strip (left/right side toggle), smooth 2-finger vertical + horizontal scroll (`precise: true`), Drag Lock banner, and persisted speed/direction preferences.
+2. **Ekran (`screen`):** Live **DXGI Desktop Duplication** capture (`~2 ms` host capture) with automatic GDI fallback, adaptive bitrate/resolution streaming (ABR), dynamic cursor shape overlays, multi-monitor switching, direct touch with non-blocking `screen.textInputFocus` detection, 3-way **Click / Scroll / Zoom** dock, 90° rotation, fullscreen, and PC audio streaming (`AUD0` WASAPI capture + WebRTC capability negotiation).
+3. **Klavye (`keyboard`):** Unicode typing (full Turkish `ç, ğ, ı, İ, ö, ş, ü` support), modifier latches, shortcuts, function keys, and clipboard paste integration.
+4. **Medya (`media`):** Master volume, per-app/system mute, GSMTC media transport controls, and a customizable **Stream Deck** tile grid persisted in `%LocalAppData%\RemoteControlSuite\deck.json`.
+5. **Daha (`more`):**
+   * **Dosyalar:** Token-authenticated browse, chunked upload (up to 250 MB to `Downloads\RemoteSuite`), and range-enabled download restricted to allowed roots (`desktop`, `downloads`, `documents`, `pictures` + optional `files-config.json`).
+   * **Pencereler:** Win32 top-level window switcher with focus, minimize, maximize, close, and protected force-close.
+   * **Sistem:** Subscription-driven live telemetry (CPU, RAM, disks, network RX/TX, uptime, best-effort GPU) and DDC/CI / WMI monitor brightness control.
+   * **Güç & Bağlantı:** Lock, Sleep, Restart, Shutdown, connection profile switcher, clipboard sync, WoL MAC copy, and **Revoke All Sessions**.
 
----
-
-## 📊 Measured Performance Benchmarks
-
-Rather than unverified marketing claims like "zero latency", this project benchmarks real performance metrics over standard 5 GHz Wi-Fi:
-
-### Screen Streaming Pipeline Benchmarks (GDI Capture + JPEG Encoding)
-
-| Preset | Target Resolution | Target FPS | Actual FPS | Host Capture | Host Encode | Total Pipeline Latency | Avg Frame Size | Network Throughput | Dropped Frames |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Mobile** | 540p (0.55x) | 8 FPS | **9.2 FPS** | ~23 ms | ~1 ms | **~24 ms** | 39.5 KB | 363 KB/s (~21 MB/min) | **0** |
-| **Balanced** | 720p (0.75x) | 15 FPS | **12.6 FPS** | ~26 ms | ~3 ms | **~29 ms** | 84.1 KB | 1059 KB/s (~62 MB/min) | **0** |
-| **High Wi-Fi** | 1080p (1.00x) | 25 FPS | **21.1 FPS** | ~18 ms | ~4 ms | **~22 ms** | 193.1 KB | 4080 KB/s (~239 MB/min) | **0** |
-
-*Measured on Windows 10/11 Host (Intel/AMD x64, 1080p desktop) with Node.js automated benchmark client.*
+### Security & Operations
+* **QR Pairing + 6-Digit PIN + Device Approval:** Windows dashboard renders a live QR code (`/?pair=XXXXXX`) for both `.local` and Tailscale URLs. New pairings trigger a top-most Windows **Allow / Deny** dialog with a 30-second auto-deny countdown (skipped in headless/test runs when `Agent:AuthToken` is configured).
+* **Token Lifecycle & Capabilities:** SHA-256 hashed 256-bit tokens stored in `%LocalAppData%\RemoteControlSuite\pairings.json`, brute-force IP lockout (5 failures / 5 min), 90-day inactivity expiry, `Revoke Selected` and `Revoke All` (`auth.revokeAll` + immediate socket disconnect), and capability enforcement (`input.control`, `media.control`, `volume.control`, `power.control`, `screen.read`, `clipboard.sync`, `files.transfer`, `deck.control`, `system.inspect`).
+* **Hardened Input & Rate Limiting:** Modern `SendInput` with 12 ms click gap, automatic stale key & mouse button release (15 s), dedicated Tier 1b scroll rate-limit bucket (120/s), and disconnect safety release.
+* **Rolling Logs, Update Check & Optional UAC Task:** Daily rolling logs in `%LocalAppData%\RemoteControlSuite\logs\agent-yyyyMMdd.log` (7-day retention) plus timestamped crash logs, passive GitHub Releases update check (`latestVersion` / `updateAvailable` / `updateUrl` on `/api/health`), and optional user-approved `RemoteControlSuiteElevated` Task Scheduler startup (`--tray`, `RL HIGHEST`).
 
 ---
 
-## 🚀 Key Features
-
-* **Relative Mouse & Touchpad:**
-  * Sub-pixel delta coalescing via `requestAnimationFrame` to eliminate jitter.
-  * Multi-touch gestures: single-tap left click, two-finger right click, two-finger scrolling.
-  * Drag & Drop lock mode with physical vibration haptics.
-* **Virtual Keyboard & Unicode Engine:**
-  * Full Turkish character support (`ç, ğ, ı, İ, ö, ş, ü`), symbols, and emojis via Win32 `KEYEVENTF_UNICODE`.
-  * Modifier key engine (`CTRL`, `ALT`, `SHIFT`, `WIN`) supporting sticky and locked states.
-  * Function keys (F1–F12), navigation keys, and customizable macros.
-* **WASAPI Audio Mixer & GSMTC Media Controls:**
-  * Master volume slider and instant mute toggle.
-  * Per-application volume control (Chrome, Spotify, YouTube Music, Discord, etc.).
-  * Real-time metadata tracking (Track, Artist, Album) via Windows System Media Transport Controls (GSMTC).
-* **System Controls & Timed Shutdown Scheduler:**
-  * Quick workstation actions: Lock (`Win+L`), Sleep, Display Off, Task Manager, Show Desktop (`Win+D`), Screenshot.
-  * Scheduled shutdown or restart timer with confirmation modal and live countdown.
-* **Low-Latency Screen Mirroring & Display Streamer:**
-  * Latest-frame-wins architecture with atomic swapping (no unbounded frame queuing).
-  * Hardware SVG vector cursor overlay rendered on client side for razor-sharp fidelity without JPEG artifacts.
-  * Hardware-accelerated image decoding using `createImageBitmap` on supported browsers.
-  * Zero-obstruction fullscreen mode with 90° rotation support for landscape viewing.
-  * Comprehensive in-app telemetry breakdown (Capture, Encode, Send, Client Decode, RTT, Dropped Frames).
-* **Native Windows Tray & Dashboard:**
-  * Dark-mode dashboard showing current pairing PIN, connected devices, active sessions, and live logs.
-  * Device revocation button to instantly invalidate compromised tokens.
-  * Automatic boot option ("Start with Windows").
-
----
-
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────┐           Local Wi-Fi Network (LAN)          ┌──────────────────────────────────┐
-│          iPhone (iOS)           │ ◄──────────────────────────────────────────► │           Windows Host           │
-│                                 │                                              │                                  │
-│  • React 19 + TypeScript + Vite │      HTTP:52520 (PWA bundle & Snapshot)      │  • ASP.NET Core Kestrel Host     │
-│  • Zustand State Management     │                                              │  • AgentWebSocketManager         │
-│  • Binary Frame Decoder         │      WS:52520/ws (Authenticated JSON RPC)    │  • PairingManager (PIN & Tokens) │
-│  • SVG Vector Cursor Overlay    │ ◄──────────────────────────────────────────► │  • ConnectionRateLimiter         │
-│  • RequestAnimationFrame Coalesc│      WS:52520/ws (16-byte binary screen)     │  • WindowsInputSimulator (Win32) │
-│  • Safe-Area & Fullscreen       │ ◄─────────────────────────────────────────── │  • ScreenStreamCoordinator (GDI) │
-│  • iOS Vibration Haptics        │                                              │  • WASAPI & GSMTC Media Engine   │
-└─────────────────────────────────┘                                              └──────────────────────────────────┘
-```
-
----
-
-## ⚡ Quick Start
+## Quick Start
 
 ### 1. Run on Windows
-1. Double-click `publish\RemoteAgent.exe` (or your desktop shortcut).
-2. The agent runs as a clean, native Windows application without any CMD/console windows.
-3. Closing the dashboard with **X** minimizes it directly to the **System Tray**, keeping Kestrel and your iPhone connection alive.
-4. If **"Start with Windows"** is enabled, Remote Agent starts silently in the System Tray on PC boot (`--tray`), ready for instant connection.
-5. To reopen the dashboard, double-click the system tray icon or right-click → **Open Dashboard**. To quit completely, choose **Exit**.
+1. Extract the package or run `publish\RemoteAgent.exe` (or pass `--tray` to start minimized to the notification area).
+2. Allow inbound access on **Private networks** when Windows Firewall prompts.
+3. Closing the dashboard with **X** hides it to the system tray while keeping Kestrel, mDNS, and connected devices active.
 
-### 2. Connect from iPhone
-1. Ensure your iPhone is connected to the same Wi-Fi network.
-2. Open Safari and navigate to:
-   ```
-   http://<YOUR_PC_LOCAL_IP>:52520
-   ```
-3. Enter the 6-digit Pairing PIN shown on your PC dashboard.
-4. Tap **Share** → **"Add to Home Screen"** (*Ana Ekrana Ekle*) to install as a standalone PWA.
+### 2. Pair from iPhone
+1. Ensure your iPhone is on the same Wi-Fi (or connected to the same Tailscale tailnet).
+2. Scan the QR code from the Windows dashboard (or open `http://<pc-name>.local:52520` in Safari and enter the 6-digit PIN).
+3. Approve the device in the Windows confirmation dialog.
+4. Tap **Share → Add to Home Screen** (*Ana Ekrana Ekle*) for the standalone PWA experience.
+
+For remote access over Tailscale HTTPS and Wake-on-LAN setup, see [docs/REMOTE_ACCESS_TAILSCALE.md](docs/REMOTE_ACCESS_TAILSCALE.md). For standard Windows installation details, see [docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md).
 
 ---
 
-## 🛠️ Building & Verification
+## Building, Local Deploy & Packaging
 
-### Build Client
-```bash
-cd client
-npm install
-npm run build
+### Target Framework Note
+`server/RemoteAgent/RemoteAgent.csproj` targets `net10.0-windows10.0.19041.0` for CI and official portable releases. If your local PC only has the **.NET 9 SDK**, build with `-p:TargetFramework=net9.0-windows10.0.19041.0` (do not modify the `.csproj`).
+
+### One-Command Local Deploy
+`scripts/deploy-local.ps1` auto-detects `.NET 10` vs `.NET 9`, builds the React client (`tsc --noEmit` + `npm run build`), builds and publishes `RemoteAgent` to `publish/`, restarts `publish\RemoteAgent.exe --tray` persistently, and verifies both localhost and `.local` `/api/health`:
+
+```powershell
+# Full build, publish, restart, and health check
+powershell -ExecutionPolicy Bypass -File scripts/deploy-local.ps1
+
+# Restart existing published binary without rebuilding
+powershell -ExecutionPolicy Bypass -File scripts/deploy-local.ps1 -SkipBuild
 ```
 
-### Build & Run Windows Host
-```bash
-cd ../server/RemoteAgent
-dotnet build
-dotnet run
-```
-
-### Publish Self-Contained Windows Package
-```bash
+### Portable Release ZIP (.NET 10 SDK required)
+```powershell
 powershell -ExecutionPolicy Bypass -File scripts/publish-windows.ps1
 ```
 
-The script builds the iPhone web app, publishes a self-contained Windows x64 host, and creates `artifacts/RemoteSuite-win-x64.zip`. Users do not need to install the .NET runtime. For the end-user setup steps, see [Windows installation guide](docs/INSTALL_WINDOWS.md).
+---
 
-To publish a downloadable GitHub Release, push a version tag such as `v1.3.0`; the Windows release workflow builds and attaches the ZIP automatically. You can also run that workflow manually to produce a downloadable build artifact without publishing a release.
+## Verification Suite
 
-### Automated Test Suite
-```bash
-# 1. Verify Authentication, Security & Capability Enforcement
-node scripts/verify-auth-security.js
+Run against a local host (some interactive checks use `Agent__AuthToken=test_benchmark_token_2026` and `Agent__RequireApprovalForNewDevices=false`):
 
-# 2. Verify Token-Bucket Rate Limiting Under Rapid Burst
-node scripts/verify-rate-limiting.js
-
-# 3. Benchmark Screen Streaming Latency, Frame Rates & Bandwidth
-node scripts/benchmark-screen.js
-
-# 4. Verify Display Streamer & Snapshot Endpoint
-node scripts/verify-screen.js
-
-# 5. Verify Core Health API & PWA Serving
-node scripts/verify-phase1.js
+```powershell
+node scripts/verify-phase1.js           # Health API & PWA serving
+node scripts/verify-websocket.js        # WebSocket handshake & heartbeat
+node scripts/verify-auth-security.js    # PIN pairing, lockout, token & capability checks
+node scripts/verify-mouse.js            # Cursor deltas, clicks & scroll
+node scripts/verify-keyboard.js         # Keys, shortcuts & Unicode text
+node scripts/verify-rate-limiting.js    # Token-bucket burst enforcement
+node scripts/verify-screen.js           # DXGI/GDI streaming, cursor & touch accuracy
+node scripts/verify-media-volume.js     # WASAPI audio & GSMTC media actions
+node scripts/verify-mdns.js             # UDP .local mDNS responder & CORS rules
+node scripts/verify-touchpad-safety.js  # Precise scroll bucket, hold safety & async touch
+node scripts/verify-clipboard-files.js  # Clipboard sync & traversal-safe file API
+node scripts/verify-deck-windows.js     # Stream Deck, window switcher, telemetry & brightness
+node scripts/verify-webrtc-audio.js     # WebRTC capabilities, ABR stream & AUD0 audio packets
+node scripts/benchmark-screen.js        # Frame rate, latency & bandwidth benchmark
 ```
 
 ---
 
-## 📄 License
+## License
 This project is licensed under the [MIT License](LICENSE).
