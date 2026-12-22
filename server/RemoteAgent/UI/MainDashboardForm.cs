@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Net.NetworkInformation;
 using System.Windows.Forms;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -25,7 +26,9 @@ public class MainDashboardForm : Form
     private ListBox _pairedListBox = null!;
     private ListBox _logListBox = null!;
     private TextBox _urlTextBox = null!;
+    private Label _hintLabel = null!;
     private Label _pinLabel = null!;
+    private string _lastPrimaryIp = string.Empty;
 
     private readonly bool _startInTray;
     private bool _allowVisible = true;
@@ -50,9 +53,10 @@ public class MainDashboardForm : Form
 
         _wsManager.ActiveConnectionsChanged += OnActiveConnectionsChanged;
         _pairingManager.PairingStateChanged += OnPairingStateChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
 
         UpdatePairingDisplay();
-        AddLog($"Agent started on port {_options.Port}. Ready for secure connections.");
+        AddLog($"Agent started on port {_options.Port}. Permanent URL: {SystemInfoHelper.GetPermanentUrl(_options.Port)}");
 
         if (_startInTray)
         {
@@ -130,11 +134,12 @@ public class MainDashboardForm : Form
 
         var ips = SystemInfoHelper.GetLocalIpAddresses();
         var primaryIp = ips.FirstOrDefault() ?? "127.0.0.1";
-        var accessUrl = $"http://{primaryIp}:{_options.Port}";
+        _lastPrimaryIp = primaryIp;
+        var permanentUrl = SystemInfoHelper.GetPermanentUrl(_options.Port);
 
         var urlTitle = new Label
         {
-            Text = "iPhone Safari URL (Same Wi-Fi):",
+            Text = "iPhone Safari Permanent URL (Never Changes):",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = Color.FromArgb(148, 163, 184),
             Location = new Point(12, 8),
@@ -144,7 +149,7 @@ public class MainDashboardForm : Form
 
         _urlTextBox = new TextBox
         {
-            Text = accessUrl,
+            Text = permanentUrl,
             ReadOnly = true,
             BackColor = Color.FromArgb(15, 23, 42),
             ForeColor = Color.FromArgb(244, 63, 94), // rose-400
@@ -165,8 +170,8 @@ public class MainDashboardForm : Form
         };
         copyBtn.Click += (s, e) =>
         {
-            Clipboard.SetText(accessUrl);
-            MessageBox.Show("URL copied to clipboard! Open Safari on your iPhone.", "Copied", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Clipboard.SetText(_urlTextBox.Text);
+            MessageBox.Show($"Permanent URL copied to clipboard!\n\n{_urlTextBox.Text}", "Copied", MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
         infoCard.Controls.Add(copyBtn);
 
@@ -210,15 +215,15 @@ public class MainDashboardForm : Form
         };
         infoCard.Controls.Add(newPinBtn);
 
-        var hintLabel = new Label
+        _hintLabel = new Label
         {
-            Text = $"PC: {Environment.MachineName} • IPs: {string.Join(", ", ips)}",
+            Text = BuildHintText(ips, primaryIp),
             Font = new Font("Segoe UI", 8f),
             ForeColor = Color.FromArgb(100, 116, 139),
             Location = new Point(12, 60),
             AutoSize = true
         };
-        infoCard.Controls.Add(hintLabel);
+        infoCard.Controls.Add(_hintLabel);
 
         var startupCheck = new CheckBox
         {
@@ -406,10 +411,56 @@ public class MainDashboardForm : Form
         };
     }
 
+    private string BuildHintText(List<string> ips, string primaryIp)
+    {
+        return $"Fallback IP: http://{primaryIp}:{_options.Port} • PC: {Environment.MachineName} • IPs: {string.Join(", ", ips)}";
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(new Action(RefreshNetworkAddresses));
+        }
+        catch
+        {
+            // Form may be closing
+        }
+    }
+
+    private void RefreshNetworkAddresses()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        var ips = SystemInfoHelper.GetLocalIpAddresses();
+        var primaryIp = ips.FirstOrDefault() ?? "127.0.0.1";
+        _hintLabel.Text = BuildHintText(ips, primaryIp);
+
+        if (!string.Equals(primaryIp, _lastPrimaryIp, StringComparison.Ordinal))
+        {
+            _lastPrimaryIp = primaryIp;
+            AddLog($"Network IP updated: http://{primaryIp}:{_options.Port} (Permanent URL unchanged: {SystemInfoHelper.GetPermanentUrl(_options.Port)})");
+        }
+    }
+
     private void SetupTrayIcon()
     {
         _trayContextMenu = new ContextMenuStrip();
         var openItem = new ToolStripMenuItem("Open Dashboard", null, (s, e) => ShowAndRestore());
+        var copyUrlItem = new ToolStripMenuItem("Copy Permanent URL", null, (s, e) =>
+        {
+            var url = SystemInfoHelper.GetPermanentUrl(_options.Port);
+            Clipboard.SetText(url);
+            MessageBox.Show($"Permanent URL copied to clipboard!\n\n{url}", "URL Copied", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        });
         var pinItem = new ToolStripMenuItem($"Pairing PIN: {FormatPin(_pairingManager.CurrentPairingCode)}", null, (s, e) =>
         {
             Clipboard.SetText(_pairingManager.CurrentPairingCode);
@@ -418,6 +469,7 @@ public class MainDashboardForm : Form
         var exitItem = new ToolStripMenuItem("Exit", null, (s, e) => ExitApplication());
 
         _trayContextMenu.Items.Add(openItem);
+        _trayContextMenu.Items.Add(copyUrlItem);
         _trayContextMenu.Items.Add(pinItem);
         _trayContextMenu.Items.Add(new ToolStripSeparator());
         _trayContextMenu.Items.Add(exitItem);
@@ -580,6 +632,7 @@ public class MainDashboardForm : Form
     {
         if (disposing)
         {
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             _wsManager.ActiveConnectionsChanged -= OnActiveConnectionsChanged;
             _pairingManager.PairingStateChanged -= OnPairingStateChanged;
             _notifyIcon.Visible = false;

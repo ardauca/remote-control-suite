@@ -48,10 +48,10 @@ public static class Program
         builder.Logging.AddConsole();
         builder.Logging.AddDebug();
 
-        // 3. Kestrel Configuration
+        // 3. Kestrel Configuration (dual-stack IPv4 + IPv6 for reliable iOS .local connections)
         builder.WebHost.ConfigureKestrel(options =>
         {
-            options.Listen(IPAddress.Any, agentOptions.Port);
+            options.ListenAnyIP(agentOptions.Port);
         });
 
         // 4. Register Services
@@ -63,8 +63,13 @@ public static class Program
         builder.Services.AddSingleton<Platform.Screen.ScreenStreamCoordinator>();
         builder.Services.AddSingleton<Security.PairingManager>();
         builder.Services.AddSingleton<AgentWebSocketManager>();
+        if (agentOptions.EnableDiscovery)
+        {
+            builder.Services.AddHostedService<Network.MdnsResponderService>();
+        }
         builder.Services.AddCors(options =>
         {
+            var mdnsHostname = SystemInfoHelper.GetMdnsHostname();
             options.AddDefaultPolicy(policy =>
             {
                 policy.SetIsOriginAllowed(origin =>
@@ -72,21 +77,48 @@ public static class Program
                     if (string.IsNullOrEmpty(origin)) return false;
                     if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
                     {
-                        var host = uri.Host;
-                        // Localhost or loopback
-                        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.Equals("127.0.0.1"))
+                        var host = uri.Host.Trim('[', ']');
+                        // Localhost, loopback, machine name, or single-label .local mDNS hostname
+                        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                            host.Equals("127.0.0.1", StringComparison.Ordinal) ||
+                            host.Equals("::1", StringComparison.Ordinal) ||
+                            host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+                            host.Equals(mdnsHostname, StringComparison.OrdinalIgnoreCase))
+                        {
                             return true;
+                        }
 
-                        // Private LAN ranges (RFC 1918)
+                        if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var label = host[..^".local".Length];
+                            if (!string.IsNullOrEmpty(label) && !label.Contains('.'))
+                            {
+                                return true;
+                            }
+                        }
+
+                        // Private LAN IPv4 (RFC 1918), link-local, loopback, IPv6 loopback/link-local/ULA
                         if (IPAddress.TryParse(host, out var ip))
                         {
+                            if (ip.IsIPv4MappedToIPv6)
+                            {
+                                ip = ip.MapToIPv4();
+                            }
+
                             var bytes = ip.GetAddressBytes();
                             if (bytes.Length == 4)
                             {
+                                if (bytes[0] == 127) return true; // Loopback
                                 if (bytes[0] == 10) return true; // 10.0.0.0/8
                                 if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true; // 172.16.0.0/12
                                 if (bytes[0] == 192 && bytes[1] == 168) return true; // 192.168.0.0/16
                                 if (bytes[0] == 169 && bytes[1] == 254) return true; // Link-local
+                            }
+                            else if (bytes.Length == 16)
+                            {
+                                if (IPAddress.IsLoopback(ip)) return true; // ::1
+                                if (ip.IsIPv6LinkLocal) return true; // fe80::/10
+                                if ((bytes[0] & 0xFE) == 0xFC) return true; // ULA fc00::/7
                             }
                         }
                     }
@@ -146,6 +178,7 @@ public static class Program
         app.MapGet("/api/health", () =>
         {
             var ips = SystemInfoHelper.GetLocalIpAddresses();
+            var mdnsHost = SystemInfoHelper.GetMdnsHostname();
             return Results.Ok(new
             {
                 status = "ok",
@@ -155,6 +188,8 @@ public static class Program
                 os = SystemInfoHelper.GetOsDescription(),
                 activeConnections = wsManager.ActiveConnectionCount,
                 localIps = ips,
+                mdnsHost,
+                permanentUrl = SystemInfoHelper.GetPermanentUrl(agentOptions.Port),
                 port = agentOptions.Port
             });
         });
@@ -234,6 +269,7 @@ public static class Program
             }
 
             var ips = SystemInfoHelper.GetLocalIpAddresses();
+            var permanentUrl = SystemInfoHelper.GetPermanentUrl(agentOptions.Port);
             var ipListHtml = string.Join("", ips.Select(ip => $"<li><code>http://{ip}:{agentOptions.Port}</code></li>"));
 
             context.Response.ContentType = "text/html; charset=utf-8";
@@ -257,10 +293,11 @@ public static class Program
                 <div class="card">
                     <h1>Remote Control Suite <span class="badge">AGENT RUNNING</span></h1>
                     <p>The Windows Agent is active and listening for iPhone client connections.</p>
+                    <p><strong>Permanent URL:</strong> <code>{{permanentUrl}}</code></p>
                     <p><strong>Port:</strong> {{agentOptions.Port}}</p>
-                    <p><strong>WebSocket Endpoint:</strong> <code>ws://&lt;IP&gt;:{{agentOptions.Port}}/ws</code></p>
+                    <p><strong>WebSocket Endpoint:</strong> <code>ws://&lt;HOST&gt;:{{agentOptions.Port}}/ws</code></p>
                     <p><strong>Health Check:</strong> <a href="/api/health" style="color: #38bdf8;">/api/health</a></p>
-                    <p><strong>Local Addresses:</strong></p>
+                    <p><strong>Fallback IP Addresses:</strong></p>
                     <ul>{{ipListHtml}}</ul>
                 </div>
             </body>
@@ -277,6 +314,7 @@ public static class Program
         try
         {
             app.StartAsync().GetAwaiter().GetResult();
+            logger.LogInformation("Permanent URL: {PermanentUrl}", SystemInfoHelper.GetPermanentUrl(agentOptions.Port));
             var localIps = SystemInfoHelper.GetLocalIpAddresses();
             foreach (var ip in localIps)
             {

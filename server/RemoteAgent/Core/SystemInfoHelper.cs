@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace RemoteAgent.Core;
 
@@ -12,37 +13,118 @@ public static class SystemInfoHelper
         return $"{RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})";
     }
 
+    public static string GetMdnsHostLabel()
+    {
+        var raw = (Environment.MachineName ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return "remote-pc";
+        }
+
+        var sb = new StringBuilder(raw.Length);
+        bool lastWasDash = false;
+
+        foreach (char c in raw)
+        {
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            {
+                sb.Append(c);
+                lastWasDash = false;
+            }
+            else if (!lastWasDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                lastWasDash = true;
+            }
+        }
+
+        var label = sb.ToString().Trim('-');
+        if (label.Length > 63)
+        {
+            label = label[..63].TrimEnd('-');
+        }
+
+        return string.IsNullOrEmpty(label) ? "remote-pc" : label;
+    }
+
+    public static string GetMdnsHostname()
+    {
+        return $"{GetMdnsHostLabel()}.local";
+    }
+
+    public static string GetPermanentUrl(int port)
+    {
+        return $"http://{GetMdnsHostname()}:{port}";
+    }
+
     public static List<string> GetLocalIpAddresses()
     {
-        var ips = new List<string>();
+        var candidates = new List<(string Ip, int Priority)>();
         try
         {
             foreach (var netInterface in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (netInterface.OperationalStatus != OperationalStatus.Up ||
-                    netInterface.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    netInterface.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                    netInterface.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
                 {
                     continue;
                 }
 
-                var ipProps = netInterface.GetIPProperties();
+                IPInterfaceProperties ipProps;
+                try
+                {
+                    ipProps = netInterface.GetIPProperties();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                bool hasIpv4Gateway = ipProps.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !IPAddress.Any.Equals(g.Address));
+
+                int typeScore = netInterface.NetworkInterfaceType switch
+                {
+                    NetworkInterfaceType.Ethernet => 0,
+                    NetworkInterfaceType.GigabitEthernet => 0,
+                    NetworkInterfaceType.Wireless80211 => 1,
+                    _ => 5
+                };
+
+                int priority = (hasIpv4Gateway ? 0 : 10) + typeScore;
+
                 foreach (var addr in ipProps.UnicastAddresses)
                 {
-                    if (addr.Address.AddressFamily == AddressFamily.InterNetwork)
+                    if (addr.Address.AddressFamily != AddressFamily.InterNetwork)
                     {
-                        var ipStr = addr.Address.ToString();
-                        if (!ipStr.StartsWith("127.") && !ips.Contains(ipStr))
-                        {
-                            ips.Add(ipStr);
-                        }
+                        continue;
+                    }
+
+                    var bytes = addr.Address.GetAddressBytes();
+                    if (bytes[0] == 127 || (bytes[0] == 169 && bytes[1] == 254))
+                    {
+                        continue;
+                    }
+
+                    var ipStr = addr.Address.ToString();
+                    if (!candidates.Any(c => c.Ip == ipStr))
+                    {
+                        candidates.Add((ipStr, priority));
                     }
                 }
             }
         }
         catch
         {
-            // Fallback
+            // Fallback below
         }
+
+        var ips = candidates
+            .OrderBy(c => c.Priority)
+            .Select(c => c.Ip)
+            .ToList();
 
         if (ips.Count == 0)
         {

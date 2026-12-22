@@ -28,6 +28,7 @@ interface ConnectionState {
   // Actions
   setStatus: (status: ConnectionStatus) => void;
   setServerUrl: (url: string) => void;
+  resetServerUrl: () => void;
   setLatency: (latency: number) => void;
   setServerInfo: (info: ServerHelloPayload | null) => void;
   setLastHeartbeat: (timestamp: number) => void;
@@ -42,17 +43,42 @@ interface ConnectionState {
   clearAuth: () => void;
 }
 
+const IPV4_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
+
 // Compute default WS URL from current browser URL
-const getDefaultServerUrl = (): string => {
+export const getDefaultServerUrl = (): string => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = window.location.hostname || 'localhost';
   const port = window.location.port === '3000' ? '52520' : (window.location.port || '52520');
   return `${protocol}//${host}:${port}/ws`;
 };
 
+const getInitialServerUrl = (): string => {
+  const defaultUrl = getDefaultServerUrl();
+  const saved = localStorage.getItem('remote_suite_ws_url')?.trim();
+  if (!saved) {
+    return defaultUrl;
+  }
+
+  try {
+    const savedHost = new URL(saved).hostname.toLowerCase();
+    const pageHost = (window.location.hostname || '').toLowerCase();
+    const pageIsLocalOrLan = pageHost.endsWith('.local') || IPV4_REGEX.test(pageHost);
+
+    // Ignore stale saved numeric IPv4 override when served from a .local hostname or another LAN IP
+    if (IPV4_REGEX.test(savedHost) && pageIsLocalOrLan && savedHost !== pageHost) {
+      return defaultUrl;
+    }
+  } catch {
+    return defaultUrl;
+  }
+
+  return saved;
+};
+
 export const useConnectionStore = create<ConnectionState>((set) => ({
   status: 'disconnected',
-  serverUrl: localStorage.getItem('remote_suite_ws_url') || getDefaultServerUrl(),
+  serverUrl: getInitialServerUrl(),
   latency: null,
   serverInfo: null,
   lastHeartbeat: null,
@@ -68,8 +94,20 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
 
   setStatus: (status) => set({ status }),
   setServerUrl: (url) => {
-    localStorage.setItem('remote_suite_ws_url', url);
-    set({ serverUrl: url });
+    const trimmed = url.trim();
+    const defaultUrl = getDefaultServerUrl();
+    if (!trimmed || trimmed === defaultUrl) {
+      localStorage.removeItem('remote_suite_ws_url');
+      set({ serverUrl: defaultUrl });
+    } else {
+      localStorage.setItem('remote_suite_ws_url', trimmed);
+      set({ serverUrl: trimmed });
+    }
+  },
+  resetServerUrl: () => {
+    const defaultUrl = getDefaultServerUrl();
+    localStorage.removeItem('remote_suite_ws_url');
+    set({ serverUrl: defaultUrl });
   },
   setLatency: (latency) => set({ latency }),
   setServerInfo: (serverInfo) => set({ serverInfo }),

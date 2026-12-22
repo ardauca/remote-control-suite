@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useConnectionStore } from '../../stores/connectionStore';
+import React, { useEffect, useState } from 'react';
+import { getDefaultServerUrl, useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
 import { 
   Wifi, 
@@ -26,12 +26,17 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
     logs, 
     isAuthenticated,
     deviceName,
-    setServerUrl
+    setServerUrl,
+    resetServerUrl
   } = useConnectionStore();
 
   const [inputUrl, setInputUrl] = useState(serverUrl);
   const [showSettings, setShowSettings] = useState(false);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
+
+  useEffect(() => {
+    setInputUrl(serverUrl);
+  }, [serverUrl]);
 
   const copyDiagnostics = async () => {
     const pointer = wsClient.getPointerDiagnostics();
@@ -304,7 +309,7 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
               type="text"
               value={inputUrl}
               onChange={(e) => setInputUrl(e.target.value)}
-              placeholder="ws://192.168.1.50:52520/ws"
+              placeholder="ws://your-pc.local:52520/ws"
               className="flex-1 px-3 py-2 text-xs bg-dark-900 text-white rounded-xl border border-slate-700 focus:outline-none focus:border-brand-500 font-mono"
             />
             <button
@@ -312,6 +317,18 @@ export const ConnectionStatusCard: React.FC<ConnectionStatusCardProps> = ({ onPa
               className="px-4 py-2 text-xs font-medium bg-brand-500 hover:bg-brand-600 text-white rounded-xl"
             >
               Save & Test
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const defaultUrl = getDefaultServerUrl();
+                resetServerUrl();
+                setInputUrl(defaultUrl);
+                wsClient.connect(defaultUrl);
+              }}
+              className="px-3 py-2 text-xs font-medium bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-xl"
+            >
+              Reset
             </button>
           </div>
           <p className="text-[11px] text-slate-500">

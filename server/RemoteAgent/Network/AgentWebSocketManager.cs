@@ -114,7 +114,12 @@ public class AgentWebSocketManager
     public async Task HandleConnectionAsync(HttpContext context, WebSocket webSocket)
     {
         var connectionId = Guid.NewGuid().ToString("N");
-        var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var remoteIp = context.Connection.RemoteIpAddress;
+        if (remoteIp != null && remoteIp.IsIPv4MappedToIPv6)
+        {
+            remoteIp = remoteIp.MapToIPv4();
+        }
+        var clientIp = remoteIp?.ToString() ?? "unknown";
         var activeConn = new ActiveConnection(connectionId, webSocket);
         var session = new ClientSessionInfo(connectionId, clientIp);
 
