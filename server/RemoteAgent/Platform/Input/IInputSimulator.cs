@@ -8,7 +8,7 @@ public interface IInputSimulator
     void MouseDown(string button, string? connectionId = null);
     void MouseUp(string button, string? connectionId = null);
     void MouseClick(string button, bool isDouble = false);
-    void MouseScroll(int deltaX, int deltaY);
+    void MouseScroll(int deltaX, int deltaY, bool precise = false);
 
     // Keyboard & Modifiers
     bool IsValidKey(string key);
