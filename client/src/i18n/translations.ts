@@ -383,7 +383,24 @@ export const translations = {
     'sys.waiting': 'Canlı veriler bekleniyor…',
     'sys.daysShort': 'g',
     'sys.hoursShort': 's',
-    'sys.minutesShort': 'dk'
+    'sys.minutesShort': 'dk',
+
+    // Wave 4: Multi-Monitor, ABR, WebRTC & Two-Way Audio
+    'scr.monitor': 'Ekran {n}',
+    'scr.monitorPrimary': 'Ana',
+    'scr.webrtcBtn': '60 FPS',
+    'scr.webrtcUnavailable': 'Yerel H.264 kodlayıcı yok — uyarlanabilir DXGI/GDI akışı kullanılıyor',
+    'scr.listenPc': 'PC Sesini Dinle',
+    'scr.listenPcStop': 'Sesi Kapat',
+    'audio.cardTitle': 'Canlı Ses (PC ↔ iPhone)',
+    'audio.listenPc': 'PC Sesini Dinle',
+    'audio.listeningWebRtc': 'Dinleniyor (WebRTC Opus)',
+    'audio.listeningPcm': 'Dinleniyor (WS PCM)',
+    'audio.stopListen': 'Durdur',
+    'audio.micBtn': 'Telefonu Mikrofon Yap',
+    'audio.micActive': 'Mikrofon Aktif (Durdur)',
+    'audio.vbCableHint': 'iPhone mikrofonu için ücretsiz VB-Cable kurun (vb-audio.com/Cable).',
+    'audio.secureContextHint': 'Mikrofon için HTTPS / Tailscale adresi gerekir.'
   },
   en: {
     // Common
@@ -767,7 +784,24 @@ export const translations = {
     'sys.waiting': 'Waiting for live telemetry…',
     'sys.daysShort': 'd',
     'sys.hoursShort': 'h',
-    'sys.minutesShort': 'm'
+    'sys.minutesShort': 'm',
+
+    // Wave 4: Multi-Monitor, ABR, WebRTC & Two-Way Audio
+    'scr.monitor': 'Display {n}',
+    'scr.monitorPrimary': 'Primary',
+    'scr.webrtcBtn': '60 FPS',
+    'scr.webrtcUnavailable': 'Native H.264 encoder unavailable — using adaptive DXGI/GDI stream',
+    'scr.listenPc': 'Listen PC Audio',
+    'scr.listenPcStop': 'Mute PC Audio',
+    'audio.cardTitle': 'Live Audio (PC ↔ iPhone)',
+    'audio.listenPc': 'Listen to PC Audio',
+    'audio.listeningWebRtc': 'Listening (WebRTC Opus)',
+    'audio.listeningPcm': 'Listening (WS PCM)',
+    'audio.stopListen': 'Stop',
+    'audio.micBtn': 'Use Phone as Mic',
+    'audio.micActive': 'Mic Live (Stop)',
+    'audio.vbCableHint': 'Install free VB-Cable for iPhone mic input (vb-audio.com/Cable).',
+    'audio.secureContextHint': 'HTTPS / Tailscale URL required for microphone access.'
   }
 } as const;
 

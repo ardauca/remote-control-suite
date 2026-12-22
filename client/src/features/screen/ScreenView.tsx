@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useScreenStore, ScreenPreset } from '../../stores/screenStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
+import { webrtcClient, useWebRtcStore } from '../../protocol/webrtcClient';
 import { useTranslation } from '../../i18n/useTranslation';
 import { decodeBinaryFrame } from './screenDecoder';
 import { 
@@ -19,8 +20,68 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCw,
+  Volume2,
+  VolumeX,
+  Zap,
+  Monitor,
   X
 } from 'lucide-react';
+
+function renderVectorCursorSvg(shape: number) {
+  switch (shape) {
+    case 1: // I-Beam (text)
+      return (
+        <svg className="w-5 h-5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round">
+          <path d="M9 4h6M9 20h6M12 4v16" stroke="black" strokeWidth="4" />
+          <path d="M9 4h6M9 20h6M12 4v16" />
+        </svg>
+      );
+    case 2: // Hand (pointer)
+      return (
+        <svg className="w-5 h-5 drop-shadow-[0_2px_3px_rgba(0,0,0,0.9)]" viewBox="0 0 24 24" fill="white" stroke="black" strokeWidth="1.6" strokeLinejoin="round">
+          <path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V10l1.5-.3a1.4 1.4 0 0 1 1.6 1l.4-.1a1.4 1.4 0 0 1 1.6 1l.2-.1a1.4 1.4 0 0 1 1.7 1.4V16a5 5 0 0 1-5 5h-2a5 5 0 0 1-4.2-2.3l-2.6-4a1.5 1.5 0 0 1 2.2-1.9L9 14z" />
+        </svg>
+      );
+    case 3: // Wait / Spinner
+      return (
+        <svg className="w-5 h-5 animate-spin drop-shadow-[0_2px_3px_rgba(0,0,0,0.9)]" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="8" stroke="rgba(15,23,42,0.7)" strokeWidth="3.5" />
+          <path d="M12 4a8 8 0 0 1 8 8" stroke="#38bdf8" strokeWidth="3" strokeLinecap="round" />
+        </svg>
+      );
+    case 4: // Resize NS (vertical)
+      return (
+        <svg className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]" viewBox="0 0 24 24" fill="white" stroke="black" strokeWidth="1.3">
+          <path d="M12 2l4 5h-2.5v10H16l-4 5-4-5h2.5V7H8l4-5z" />
+        </svg>
+      );
+    case 5: // Resize EW (horizontal)
+      return (
+        <svg className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]" viewBox="0 0 24 24" fill="white" stroke="black" strokeWidth="1.3">
+          <path d="M2 12l5-4v2.5h10V8l5 4-5 4v-2.5H7V16l-5-4z" />
+        </svg>
+      );
+    case 6: // Crosshair
+      return (
+        <svg className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]" viewBox="0 0 24 24" fill="none" strokeLinecap="round">
+          <path d="M12 3v6M12 15v6M3 12h6M15 12h6" stroke="black" strokeWidth="3.6" />
+          <path d="M12 3v6M12 15v6M3 12h6M15 12h6" stroke="white" strokeWidth="1.8" />
+          <circle cx="12" cy="12" r="1.3" fill="#38bdf8" />
+        </svg>
+      );
+    case 0:
+    default: // Arrow
+      return (
+        <svg className="w-5 h-5 text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" viewBox="0 0 24 24" fill="black" stroke="white" strokeWidth="1.5">
+          <path d="M3 3l7 18 3-7 7-3L3 3z" />
+        </svg>
+      );
+  }
+}
+
+function getCursorHotspot(shape: number): string {
+  return shape === 0 ? 'translate(-2px, -2px)' : shape === 2 ? 'translate(-8px, -2px)' : 'translate(-10px, -10px)';
+}
 
 interface ScreenViewProps {
   onTextInputFocus: () => void;
@@ -32,6 +93,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
     isStreaming, 
     activePreset, 
     monitorIndex: activeMonitor,
+    monitors,
     telemetry, 
     zoom, 
     startStream, 
@@ -39,10 +101,17 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
     requestSnapshot, 
     sendTouch, 
     setPreset, 
+    setMonitorIndex,
     setZoom 
   } = useScreenStore();
 
+  const webrtcCaps = useWebRtcStore((s) => s.capabilities);
+  const audioOutActive = useWebRtcStore((s) => s.audioOutActive);
+  const videoActive = useWebRtcStore((s) => s.videoActive);
+  const remoteVideoStream = useWebRtcStore((s) => s.remoteVideoStream);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
 
@@ -50,7 +119,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   const lastFrameAtRef = useRef(0);
   const frameStalledRef = useRef(false);
   const [frameStalled, setFrameStalled] = useState(false);
-  const [cursorPos, setCursorPos] = useState<{ x: number; y: number; visible: boolean }>({ x: 50, y: 50, visible: false });
+  const [showWebRtcNotice, setShowWebRtcNotice] = useState(false);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number; visible: boolean; shape: number }>({ x: 50, y: 50, visible: false, shape: 0 });
   const [desktopDims, setDesktopDims] = useState<{ width: number; height: number }>({ width: 1920, height: 1080 });
   const [boxDims, setBoxDims] = useState<{ width: number; height: number }>({ width: 320, height: 180 });
 
@@ -211,7 +281,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
     setCursorPos({
       x: frame.normCursorX * 100,
       y: frame.normCursorY * 100,
-      visible: frame.cursorVisible
+      visible: frame.cursorVisible,
+      shape: frame.cursorShape
     });
 
     // Hardware-accelerated decode via createImageBitmap or Image fallback
@@ -289,6 +360,10 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   useEffect(() => {
     lastSeqRef.current = 0;
     const store = useScreenStore.getState();
+    if (wsClient.isConnected()) {
+      wsClient.send('command', 'screen.monitors', {});
+      webrtcClient.requestCapabilities();
+    }
     if (store.activePreset !== 'snapshot') {
       store.startStream();
     } else {
@@ -300,6 +375,13 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       cancelLongPress();
     };
   }, [cancelLongPress]);
+
+  useEffect(() => {
+    if (videoRef.current && remoteVideoStream) {
+      videoRef.current.srcObject = remoteVideoStream;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [remoteVideoStream]);
 
   // Clean up pending long-press and gesture tracking on blur / visibility loss
   useEffect(() => {
@@ -383,12 +465,17 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   useEffect(() => {
     if (prevStatusRef.current !== 'connected' && connectionStatus === 'connected') {
       lastSeqRef.current = 0;
+      wsClient.send('command', 'screen.monitors', {});
+      webrtcClient.requestCapabilities();
       const store = useScreenStore.getState();
       if (store.activePreset !== 'snapshot') {
         store.startStream();
       } else {
         store.requestSnapshot();
       }
+    }
+    if (connectionStatus !== 'connected') {
+      webrtcClient.stopAll();
     }
     prevStatusRef.current = connectionStatus;
   }, [connectionStatus]);
@@ -814,30 +901,32 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
           transform: `scale(${zoom}) translate(${pan.x / zoom}px, ${pan.y / zoom}px)`
         }}
       >
-        <canvas 
-          ref={canvasRef} 
-          className="w-full h-full object-contain pointer-events-none"
-        />
+        {videoActive && remoteVideoStream ? (
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="w-full h-full object-contain pointer-events-none"
+          />
+        ) : (
+          <canvas
+            ref={canvasRef}
+            className="w-full h-full object-contain pointer-events-none"
+          />
+        )}
 
-        {/* Real-Time Hardware SVG Vector Cursor */}
+        {/* Real-Time Hardware SVG Vector Cursor (7 shapes) */}
         {cursorPos.visible && (
-          <div 
+          <div
             className="absolute pointer-events-none transition-all duration-75"
             style={{
               left: `${cursorPos.x}%`,
               top: `${cursorPos.y}%`,
-              transform: 'translate(-2px, -2px)'
+              transform: getCursorHotspot(cursorPos.shape)
             }}
           >
-            <svg 
-              className="w-5 h-5 text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" 
-              viewBox="0 0 24 24" 
-              fill="black" 
-              stroke="white" 
-              strokeWidth="1.5"
-            >
-              <path d="M3 3l7 18 3-7 7-3L3 3z" />
-            </svg>
+            {renderVectorCursorSvg(cursorPos.shape)}
           </div>
         )}
 
@@ -1057,6 +1146,99 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
               </button>
             </div>
           </div>
+
+          {/* Compact Status Strip: Engine/ABR badge, Monitor Selector, 60 FPS WebRTC, PC Audio */}
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Engine / ABR Badge */}
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-dark-800 border border-slate-700/80 text-[10px] font-mono font-bold text-cyan-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                {videoActive
+                  ? 'WebRTC 60 FPS'
+                  : (telemetry?.engine || 'GDI')}
+                {!videoActive && telemetry?.effectiveScale && telemetry?.effectiveQuality
+                  ? ` • ${Math.round(telemetry.effectiveScale * 100)}% Q${telemetry.effectiveQuality}`
+                  : ''}
+              </span>
+
+              {/* Multi-Monitor Selector Pills */}
+              {monitors.length > 1 && monitors.map((mon) => {
+                const active = mon.index === activeMonitor;
+                return (
+                  <button
+                    key={mon.index}
+                    type="button"
+                    onClick={() => {
+                      vibrate(8);
+                      lastSeqRef.current = 0;
+                      setMonitorIndex(mon.index);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold border transition-colors active:scale-95 ${
+                      active
+                        ? 'bg-brand-500 text-white border-brand-400'
+                        : 'bg-dark-800 text-slate-300 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <Monitor className="w-3 h-3" />
+                    <span>
+                      {t('scr.monitor', { n: mon.index + 1 })}
+                      {mon.isPrimary ? ` (${t('scr.monitorPrimary')})` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {/* 60 FPS WebRTC Mode Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  vibrate(8);
+                  webrtcClient.requestCapabilities();
+                  if (!webrtcCaps?.videoSupported) {
+                    setShowWebRtcNotice(true);
+                    window.setTimeout(() => setShowWebRtcNotice(false), 3500);
+                  }
+                }}
+                title={webrtcCaps?.videoSupported ? 'WebRTC 60 FPS' : (webrtcCaps?.reason || t('scr.webrtcUnavailable'))}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors active:scale-95 ${
+                  videoActive
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : webrtcCaps?.videoSupported
+                    ? 'bg-dark-800 text-amber-300 border-amber-500/30'
+                    : 'bg-dark-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                <Zap className="w-3 h-3" />
+                <span>{t('scr.webrtcBtn')}</span>
+              </button>
+
+              {/* PC Audio -> iPhone Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  vibrate(10);
+                  if (audioOutActive) webrtcClient.stopAudioOut();
+                  else webrtcClient.startAudioOut();
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors active:scale-95 ${
+                  audioOutActive
+                    ? 'bg-emerald-500 text-white border-emerald-400 shadow-sm shadow-emerald-500/30'
+                    : 'bg-dark-800 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                {audioOutActive ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                <span>{audioOutActive ? t('scr.listenPcStop') : t('scr.listenPc')}</span>
+              </button>
+            </div>
+          </div>
+
+          {showWebRtcNotice && !webrtcCaps?.videoSupported && (
+            <div className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200 animate-fadeIn">
+              {webrtcCaps?.reason || t('scr.webrtcUnavailable')}
+            </div>
+          )}
 
           {/* Interactive Screen Canvas Card with Stream Paused Overlay */}
           <div 
