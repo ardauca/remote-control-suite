@@ -19,6 +19,9 @@ public class DevicePairing
     [JsonPropertyName("lastUsedAt")]
     public DateTime LastUsedAt { get; set; } = DateTime.UtcNow;
 
+    [JsonPropertyName("lastIp")]
+    public string? LastIp { get; set; }
+
     [JsonPropertyName("capabilities")]
     public List<string> Capabilities { get; set; } = new()
     {

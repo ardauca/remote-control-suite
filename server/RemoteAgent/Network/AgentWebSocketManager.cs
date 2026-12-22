@@ -30,6 +30,7 @@ public class AgentWebSocketManager
     private readonly ConcurrentDictionary<string, ActiveConnection> _connections = new();
     private readonly ConcurrentDictionary<string, ClientSessionInfo> _sessions = new();
     private readonly ConcurrentDictionary<string, long> _lastMouseAckAt = new();
+    private readonly ConcurrentDictionary<string, byte> _pairingInFlight = new();
 
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -106,6 +107,12 @@ public class AgentWebSocketManager
                 _ = SendJsonAsync(conn, envelope, CancellationToken.None);
             }
         };
+
+        // Disconnect live sockets immediately whenever all paired devices are revoked (e.g. from Dashboard or WS)
+        _pairingManager.AllDevicesRevoked += () =>
+        {
+            _ = DisconnectAllSessionsAsync();
+        };
     }
 
     public int ActiveConnectionCount => _connections.Count;
@@ -133,7 +140,7 @@ public class AgentWebSocketManager
         if (context.Request.Query.TryGetValue("token", out var tokenVal))
         {
             var tokenStr = tokenVal.ToString();
-            if (_pairingManager.ValidateToken(tokenStr, out var pairedDevice))
+            if (_pairingManager.ValidateToken(tokenStr, out var pairedDevice, clientIp))
             {
                 session.IsAuthenticated = true;
                 session.DeviceId = pairedDevice!.DeviceId;
@@ -152,6 +159,7 @@ public class AgentWebSocketManager
             }
         }
 
+        using var connCts = new CancellationTokenSource();
         try
         {
             // 1. Send system.hello immediately
@@ -188,7 +196,7 @@ public class AgentWebSocketManager
                     if (receiveResult.EndOfMessage)
                     {
                         // Fast zero-allocation path for standard messages (mouse moves, clicks, keyboard)
-                        await ProcessMessageAsync(activeConn, session, buffer.AsMemory(0, receiveResult.Count));
+                        await ProcessMessageAsync(activeConn, session, buffer.AsMemory(0, receiveResult.Count), connCts.Token);
                     }
                     else
                     {
@@ -216,7 +224,7 @@ public class AgentWebSocketManager
                             break;
                         }
 
-                        await ProcessMessageAsync(activeConn, session, ms.ToArray());
+                        await ProcessMessageAsync(activeConn, session, ms.ToArray(), connCts.Token);
                     }
                 }
             }
@@ -231,6 +239,8 @@ public class AgentWebSocketManager
         }
         finally
         {
+            try { connCts.Cancel(); } catch { }
+            _pairingInFlight.TryRemove(connectionId, out _);
             _connections.TryRemove(connectionId, out _);
             _sessions.TryRemove(connectionId, out _);
             _lastMouseAckAt.TryRemove(connectionId, out _);
@@ -278,7 +288,7 @@ public class AgentWebSocketManager
         }
     }
 
-    private async Task ProcessMessageAsync(ActiveConnection conn, ClientSessionInfo session, ReadOnlyMemory<byte> rawJsonBytes)
+    private async Task ProcessMessageAsync(ActiveConnection conn, ClientSessionInfo session, ReadOnlyMemory<byte> rawJsonBytes, CancellationToken connCloseToken)
     {
         var connectionId = conn.ConnectionId;
         try
@@ -373,42 +383,72 @@ public class AgentWebSocketManager
                         string pin = pinProp.GetString() ?? string.Empty;
                         string devName = pairPayload.TryGetProperty("deviceName", out var devProp) ? devProp.GetString() ?? "iPhone Safari" : "iPhone Safari";
 
-                        bool paired = _pairingManager.VerifyPairingCode(
-                            pin,
-                            session.ClientIp,
-                            devName,
-                            out string? generatedToken,
-                            out string? pairError,
-                            out DevicePairing? pairing);
-
-                        if (paired && pairing != null)
+                        if (!_pairingInFlight.TryAdd(connectionId, 1))
                         {
-                            session.IsAuthenticated = true;
-                            session.DeviceId = pairing.DeviceId;
-                            session.DeviceName = pairing.DeviceName;
-                            session.Capabilities.Clear();
-                            foreach (var c in pairing.Capabilities) session.Capabilities.Add(c);
+                            await SendErrorAsync(conn, "PAIRING_IN_PROGRESS", "A pairing approval request is already pending for this connection", action);
+                            break;
+                        }
 
-                            var res = new AuthResultPayload
+                        async Task CompletePairAsync()
+                        {
+                            try
                             {
-                                Authenticated = true,
-                                Token = generatedToken,
-                                DeviceId = pairing.DeviceId,
-                                DeviceName = pairing.DeviceName,
-                                Capabilities = pairing.Capabilities,
-                                Message = "Pairing successful"
-                            };
-                            await SendJsonAsync(conn, MessageEnvelope<AuthResultPayload>.Create("response", ActionTypes.AuthResult, res), CancellationToken.None);
-                            await SendInitialStatesAsync(conn);
+                                var (paired, generatedToken, pairError, pairing) =
+                                    await _pairingManager.VerifyPairingCodeAsync(pin, session.ClientIp, devName, connCloseToken);
+
+                                if (connCloseToken.IsCancellationRequested || conn.Socket.State != WebSocketState.Open)
+                                {
+                                    return;
+                                }
+
+                                if (paired && pairing != null)
+                                {
+                                    session.IsAuthenticated = true;
+                                    session.DeviceId = pairing.DeviceId;
+                                    session.DeviceName = pairing.DeviceName;
+                                    session.Capabilities.Clear();
+                                    foreach (var c in pairing.Capabilities) session.Capabilities.Add(c);
+
+                                    var res = new AuthResultPayload
+                                    {
+                                        Authenticated = true,
+                                        Token = generatedToken,
+                                        DeviceId = pairing.DeviceId,
+                                        DeviceName = pairing.DeviceName,
+                                        Capabilities = pairing.Capabilities,
+                                        Message = "Pairing successful"
+                                    };
+                                    await SendJsonAsync(conn, MessageEnvelope<AuthResultPayload>.Create("response", ActionTypes.AuthResult, res), CancellationToken.None);
+                                    await SendInitialStatesAsync(conn);
+                                }
+                                else
+                                {
+                                    var res = new AuthResultPayload
+                                    {
+                                        Authenticated = false,
+                                        Message = pairError ?? "Invalid pairing code"
+                                    };
+                                    await SendJsonAsync(conn, MessageEnvelope<AuthResultPayload>.Create("response", ActionTypes.AuthResult, res), CancellationToken.None);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogDebug(ex, "Pairing flow failed or aborted for {ConnectionId}", connectionId);
+                            }
+                            finally
+                            {
+                                _pairingInFlight.TryRemove(connectionId, out _);
+                            }
+                        }
+
+                        if (_pairingManager.RequiresInteractiveApproval)
+                        {
+                            // Run interactive approval off the receive loop so heartbeats stay responsive and disconnects cancel the dialog.
+                            _ = Task.Run(CompletePairAsync);
                         }
                         else
                         {
-                            var res = new AuthResultPayload
-                            {
-                                Authenticated = false,
-                                Message = pairError ?? "Invalid pairing code"
-                            };
-                            await SendJsonAsync(conn, MessageEnvelope<AuthResultPayload>.Create("response", ActionTypes.AuthResult, res), CancellationToken.None);
+                            await CompletePairAsync();
                         }
                     }
                     else
@@ -427,7 +467,7 @@ public class AgentWebSocketManager
                         string? deviceName = null;
                         List<string> caps = new();
 
-                        if (_pairingManager.ValidateToken(clientToken, out var pairedDevice))
+                        if (_pairingManager.ValidateToken(clientToken, out var pairedDevice, session.ClientIp))
                         {
                             valid = true;
                             deviceId = pairedDevice!.DeviceId;
@@ -486,6 +526,11 @@ public class AgentWebSocketManager
                         Capabilities = session.Capabilities.ToList()
                     };
                     await SendJsonAsync(conn, MessageEnvelope<AuthStatusPayload>.Create("response", ActionTypes.AuthStatus, statusPayload), CancellationToken.None);
+                    break;
+
+                case ActionTypes.AuthRevokeAll:
+                    _logger.LogWarning("Authenticated client {ConnectionId} ({DeviceName}) requested auth.revokeAll", connectionId, session.DeviceName);
+                    _pairingManager.RevokeAllDevices();
                     break;
 
                 // --- MOUSE & TOUCHPAD ---
@@ -1014,6 +1059,30 @@ public class AgentWebSocketManager
             .Select(c => SendJsonAsync(c!, envelope, cancellationToken));
 
         await Task.WhenAll(tasks);
+    }
+
+    public async Task DisconnectAllSessionsAsync()
+    {
+        var snapshot = _connections.Values.ToList();
+        _logger.LogInformation("Disconnecting {Count} active WebSocket session(s).", snapshot.Count);
+
+        var closeTasks = snapshot.Select(async conn =>
+        {
+            try
+            {
+                if (conn.Socket.State == WebSocketState.Open || conn.Socket.State == WebSocketState.CloseReceived)
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await conn.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "All sessions revoked", cts.Token);
+                }
+            }
+            catch
+            {
+                try { conn.Socket.Abort(); } catch { }
+            }
+        });
+
+        await Task.WhenAll(closeTasks);
     }
 
     public async Task BroadcastAsync<T>(MessageEnvelope<T> envelope, CancellationToken cancellationToken = default)

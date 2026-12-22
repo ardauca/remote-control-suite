@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -97,7 +98,33 @@ public static class Program
                             }
                         }
 
-                        // Private LAN IPv4 (RFC 1918), link-local, loopback, IPv6 loopback/link-local/ULA
+                        // Tailscale MagicDNS (*.ts.net)
+                        if (host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var prefix = host[..^".ts.net".Length];
+                            if (!string.IsNullOrEmpty(prefix) && !prefix.StartsWith('.') && !prefix.EndsWith('.'))
+                            {
+                                return true;
+                            }
+                        }
+
+                        // Explicitly configured allowed origins/hosts
+                        if (agentOptions.AllowedOrigins.Count > 0)
+                        {
+                            var normalizedOrigin = origin.TrimEnd('/');
+                            foreach (var allowed in agentOptions.AllowedOrigins)
+                            {
+                                if (string.IsNullOrWhiteSpace(allowed)) continue;
+                                var trimmed = allowed.Trim().TrimEnd('/');
+                                if (normalizedOrigin.Equals(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                                    host.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+
+                        // Private LAN IPv4 (RFC 1918), Tailscale CGNAT (100.64.0.0/10), link-local, loopback, IPv6 loopback/link-local/ULA
                         if (IPAddress.TryParse(host, out var ip))
                         {
                             if (ip.IsIPv4MappedToIPv6)
@@ -110,6 +137,7 @@ public static class Program
                             {
                                 if (bytes[0] == 127) return true; // Loopback
                                 if (bytes[0] == 10) return true; // 10.0.0.0/8
+                                if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
                                 if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true; // 172.16.0.0/12
                                 if (bytes[0] == 192 && bytes[1] == 168) return true; // 192.168.0.0/16
                                 if (bytes[0] == 169 && bytes[1] == 254) return true; // Link-local
@@ -142,6 +170,20 @@ public static class Program
         logger.LogInformation("=================================================");
 
         // 5. Middleware Pipeline
+        var forwardedHeadersOptions = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+        };
+        if (!forwardedHeadersOptions.KnownProxies.Contains(IPAddress.Loopback))
+        {
+            forwardedHeadersOptions.KnownProxies.Add(IPAddress.Loopback);
+        }
+        if (!forwardedHeadersOptions.KnownProxies.Contains(IPAddress.IPv6Loopback))
+        {
+            forwardedHeadersOptions.KnownProxies.Add(IPAddress.IPv6Loopback);
+        }
+        app.UseForwardedHeaders(forwardedHeadersOptions);
+
         app.UseCors();
 
         var webSocketOptions = new WebSocketOptions
@@ -179,6 +221,7 @@ public static class Program
         {
             var ips = SystemInfoHelper.GetLocalIpAddresses();
             var mdnsHost = SystemInfoHelper.GetMdnsHostname();
+            var tsInfo = SystemInfoHelper.GetTailscaleInfo(agentOptions.Port);
             return Results.Ok(new
             {
                 status = "ok",
@@ -190,7 +233,12 @@ public static class Program
                 localIps = ips,
                 mdnsHost,
                 permanentUrl = SystemInfoHelper.GetPermanentUrl(agentOptions.Port),
-                port = agentOptions.Port
+                port = agentOptions.Port,
+                tailscaleIp = tsInfo.IpAddress,
+                tailscaleDns = tsInfo.DnsName,
+                remoteUrl = tsInfo.RemoteUrl,
+                macAddress = SystemInfoHelper.GetPrimaryMacAddress(),
+                language = agentOptions.Language
             });
         });
 
