@@ -9,8 +9,12 @@ using RemoteAgent.Configuration;
 using RemoteAgent.Core;
 using RemoteAgent.Network.Protocol;
 using RemoteAgent.Platform.Audio;
+using RemoteAgent.Platform.Clipboard;
+using RemoteAgent.Platform.Deck;
 using RemoteAgent.Platform.Input;
 using RemoteAgent.Platform.Media;
+using RemoteAgent.Platform.Telemetry;
+using RemoteAgent.Platform.Windows;
 using RemoteAgent.Security;
 
 namespace RemoteAgent.Network;
@@ -26,6 +30,10 @@ public class AgentWebSocketManager
     private readonly Platform.SystemControl.ISystemControlManager _systemControlManager;
     private readonly Platform.Screen.ScreenStreamCoordinator _screenCoordinator;
     private readonly Platform.Screen.IScreenCaptureEngine _screenCaptureEngine;
+    private readonly WindowsClipboardManager _clipboardManager;
+    private readonly DeckConfigManager _deckConfigManager;
+    private readonly WindowManager _windowManager;
+    private readonly SystemTelemetryService _telemetryService;
 
     private readonly ConcurrentDictionary<string, ActiveConnection> _connections = new();
     private readonly ConcurrentDictionary<string, ClientSessionInfo> _sessions = new();
@@ -65,7 +73,11 @@ public class AgentWebSocketManager
         IMediaManager mediaManager,
         Platform.SystemControl.ISystemControlManager systemControlManager,
         Platform.Screen.ScreenStreamCoordinator screenCoordinator,
-        Platform.Screen.IScreenCaptureEngine screenCaptureEngine)
+        Platform.Screen.IScreenCaptureEngine screenCaptureEngine,
+        WindowsClipboardManager clipboardManager,
+        DeckConfigManager deckConfigManager,
+        WindowManager windowManager,
+        SystemTelemetryService telemetryService)
     {
         _logger = logger;
         _options = options.Value;
@@ -76,6 +88,10 @@ public class AgentWebSocketManager
         _systemControlManager = systemControlManager;
         _screenCoordinator = screenCoordinator;
         _screenCaptureEngine = screenCaptureEngine;
+        _clipboardManager = clipboardManager;
+        _deckConfigManager = deckConfigManager;
+        _windowManager = windowManager;
+        _telemetryService = telemetryService;
 
         // Broadcast real-time volume state changes to authenticated clients only
         _audioManager.VolumeChanged += state =>
@@ -112,6 +128,30 @@ public class AgentWebSocketManager
         _pairingManager.AllDevicesRevoked += () =>
         {
             _ = DisconnectAllSessionsAsync();
+        };
+
+        // Broadcast PC clipboard updates to authenticated clients with clipboard.sync capability
+        _clipboardManager.ClipboardChanged += state =>
+        {
+            var envelope = MessageEnvelope<ClipboardStatePayload>.Create("event", ActionTypes.ClipboardChanged, state);
+            _ = BroadcastToAuthenticatedAsync(envelope, SecurityCapabilities.ClipboardSync);
+        };
+
+        // Push telemetry snapshots only to subscribed authenticated clients
+        _telemetryService.TelemetryUpdated += (connIds, state) =>
+        {
+            var envelope = MessageEnvelope<TelemetryStatePayload>.Create("event", ActionTypes.TelemetryState, state);
+            foreach (var connId in connIds)
+            {
+                if (_connections.TryGetValue(connId, out var conn) &&
+                    _sessions.TryGetValue(connId, out var sess) &&
+                    sess.IsAuthenticated &&
+                    sess.Capabilities.Contains(SecurityCapabilities.SystemInspect) &&
+                    conn.Socket.State == WebSocketState.Open)
+                {
+                    _ = SendJsonAsync(conn, envelope, CancellationToken.None);
+                }
+            }
         };
     }
 
@@ -241,6 +281,7 @@ public class AgentWebSocketManager
         {
             try { connCts.Cancel(); } catch { }
             _pairingInFlight.TryRemove(connectionId, out _);
+            _telemetryService.RemoveConnection(connectionId);
             _connections.TryRemove(connectionId, out _);
             _sessions.TryRemove(connectionId, out _);
             _lastMouseAckAt.TryRemove(connectionId, out _);
@@ -993,6 +1034,151 @@ public class AgentWebSocketManager
                     await SendJsonAsync(conn, MessageEnvelope<List<Platform.Screen.ScreenMonitorInfo>>.Create("response", ActionTypes.ScreenMonitors, monitors), CancellationToken.None);
                     break;
 
+                // --- CLIPBOARD SYNC ---
+                case ActionTypes.ClipboardGet:
+                    var currentClipboard = _clipboardManager.GetText();
+                    await SendJsonAsync(conn, MessageEnvelope<ClipboardStatePayload>.Create("event", ActionTypes.ClipboardState, currentClipboard), CancellationToken.None);
+                    break;
+
+                case ActionTypes.ClipboardSet:
+                    if (root.TryGetProperty("payload", out var clipPayload) &&
+                        clipPayload.TryGetProperty("text", out var clipTextProp) &&
+                        clipTextProp.ValueKind == JsonValueKind.String)
+                    {
+                        var clipText = clipTextProp.GetString() ?? string.Empty;
+                        bool doPaste = clipPayload.TryGetProperty("paste", out var pasteProp) &&
+                                       (pasteProp.ValueKind == JsonValueKind.True || pasteProp.ValueKind == JsonValueKind.False) &&
+                                       pasteProp.GetBoolean();
+
+                        var clipState = _clipboardManager.SetText(clipText);
+                        if (doPaste)
+                        {
+                            await Task.Delay(40);
+                            _inputSimulator.ExecuteShortcut(new[] { "CTRL", "V" });
+                        }
+
+                        var clipEnv = MessageEnvelope<ClipboardStatePayload>.Create("event", ActionTypes.ClipboardState, clipState);
+                        await BroadcastToAuthenticatedAsync(clipEnv, SecurityCapabilities.ClipboardSync);
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing string 'text' in clipboard.set payload", action);
+                    }
+                    break;
+
+                // --- STREAM DECK ---
+                case ActionTypes.DeckGet:
+                    await SendJsonAsync(conn, MessageEnvelope<DeckStatePayload>.Create("response", ActionTypes.DeckState, _deckConfigManager.GetState()), CancellationToken.None);
+                    break;
+
+                case ActionTypes.DeckSave:
+                    if (root.TryGetProperty("payload", out var deckSavePayload) &&
+                        deckSavePayload.TryGetProperty("items", out var itemsProp) &&
+                        itemsProp.ValueKind == JsonValueKind.Array)
+                    {
+                        var items = JsonSerializer.Deserialize<List<DeckItem>>(itemsProp.GetRawText(), _jsonOptions);
+                        if (_deckConfigManager.TrySaveItems(items, out var savedDeck, out var deckError))
+                        {
+                            var deckEnv = MessageEnvelope<DeckStatePayload>.Create("event", ActionTypes.DeckState, savedDeck);
+                            await BroadcastToAuthenticatedAsync(deckEnv, SecurityCapabilities.DeckControl);
+                        }
+                        else
+                        {
+                            await SendErrorAsync(conn, "INVALID_PARAM", deckError, action);
+                        }
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing 'items' array in deck.save payload", action);
+                    }
+                    break;
+
+                case ActionTypes.DeckExecute:
+                    if (root.TryGetProperty("payload", out var deckExecPayload) &&
+                        deckExecPayload.TryGetProperty("id", out var deckIdProp))
+                    {
+                        var execResult = await _deckConfigManager.ExecuteAsync(deckIdProp.GetString());
+                        await SendJsonAsync(conn, MessageEnvelope<DeckExecutedPayload>.Create("response", ActionTypes.DeckExecuted, execResult), CancellationToken.None);
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing 'id' in deck.execute payload", action);
+                    }
+                    break;
+
+                // --- WINDOW SWITCHER ---
+                case ActionTypes.WindowsList:
+                    await SendJsonAsync(conn, MessageEnvelope<WindowsStatePayload>.Create("response", ActionTypes.WindowsState, _windowManager.ListWindows()), CancellationToken.None);
+                    break;
+
+                case ActionTypes.WindowsFocus:
+                case ActionTypes.WindowsMinimize:
+                case ActionTypes.WindowsMaximize:
+                case ActionTypes.WindowsClose:
+                    if (root.TryGetProperty("payload", out var winPayload))
+                    {
+                        string? hwndStr = ReadHwndString(winPayload);
+                        bool forceClose = action == ActionTypes.WindowsClose &&
+                                          winPayload.TryGetProperty("force", out var forceProp) &&
+                                          (forceProp.ValueKind == JsonValueKind.True || forceProp.ValueKind == JsonValueKind.False) &&
+                                          forceProp.GetBoolean();
+
+                        switch (action)
+                        {
+                            case ActionTypes.WindowsFocus:
+                                _windowManager.FocusWindow(hwndStr);
+                                break;
+                            case ActionTypes.WindowsMinimize:
+                                _windowManager.MinimizeWindow(hwndStr);
+                                break;
+                            case ActionTypes.WindowsMaximize:
+                                _windowManager.MaximizeWindow(hwndStr);
+                                break;
+                            case ActionTypes.WindowsClose:
+                                _windowManager.CloseWindow(hwndStr, forceClose);
+                                if (forceClose) await Task.Delay(120);
+                                else await Task.Delay(80);
+                                break;
+                        }
+
+                        await SendJsonAsync(conn, MessageEnvelope<WindowsStatePayload>.Create("event", ActionTypes.WindowsState, _windowManager.ListWindows()), CancellationToken.None);
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing 'hwnd' payload", action);
+                    }
+                    break;
+
+                // --- SYSTEM TELEMETRY & BRIGHTNESS ---
+                case ActionTypes.TelemetrySubscribe:
+                    var subSnap = _telemetryService.Subscribe(connectionId);
+                    await SendJsonAsync(conn, MessageEnvelope<TelemetryStatePayload>.Create("event", ActionTypes.TelemetryState, subSnap), CancellationToken.None);
+                    break;
+
+                case ActionTypes.TelemetryUnsubscribe:
+                    _telemetryService.Unsubscribe(connectionId);
+                    break;
+
+                case ActionTypes.TelemetryRequest:
+                    var reqSnap = _telemetryService.GetSnapshot();
+                    await SendJsonAsync(conn, MessageEnvelope<TelemetryStatePayload>.Create("event", ActionTypes.TelemetryState, reqSnap), CancellationToken.None);
+                    break;
+
+                case ActionTypes.DisplaySetBrightness:
+                    if (root.TryGetProperty("payload", out var brightPayload) &&
+                        brightPayload.TryGetProperty("level", out var levelProp) &&
+                        levelProp.ValueKind == JsonValueKind.Number)
+                    {
+                        int level = Math.Clamp(levelProp.GetInt32(), 0, 100);
+                        var brightSnap = _telemetryService.SetBrightness(level);
+                        await SendJsonAsync(conn, MessageEnvelope<TelemetryStatePayload>.Create("event", ActionTypes.TelemetryState, brightSnap), CancellationToken.None);
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing numeric 'level' in display.setBrightness payload", action);
+                    }
+                    break;
+
                 default:
                     _logger.LogInformation("Unhandled or unknown protocol action received: {Action}", action);
                     await SendErrorAsync(conn, "UNKNOWN_ACTION", $"Unknown action '{action}'", action);
@@ -1004,6 +1190,17 @@ public class AgentWebSocketManager
             _logger.LogWarning(ex, "Failed to parse incoming WebSocket JSON message from {ConnectionId}", connectionId);
             await SendErrorAsync(conn, "BAD_REQUEST", "Malformed JSON message");
         }
+    }
+
+    private static string? ReadHwndString(JsonElement payload)
+    {
+        if (!payload.TryGetProperty("hwnd", out var hwndProp)) return null;
+        return hwndProp.ValueKind switch
+        {
+            JsonValueKind.String => hwndProp.GetString(),
+            JsonValueKind.Number => hwndProp.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => null
+        };
     }
 
     private static bool IsValidMouseButton(string? button) =>

@@ -54,4 +54,32 @@ public static class ActionTypes
     public const string ScreenTextInputFocus = "screen.textInputFocus";
     public const string ScreenTelemetry = "screen.telemetry";
     public const string ScreenMonitors = "screen.monitors";
+
+    // Clipboard Sync (Phase 8)
+    public const string ClipboardGet = "clipboard.get";
+    public const string ClipboardSet = "clipboard.set";
+    public const string ClipboardState = "clipboard.state";
+    public const string ClipboardChanged = "clipboard.changed";
+
+    // Stream Deck (Phase 8)
+    public const string DeckGet = "deck.get";
+    public const string DeckSave = "deck.save";
+    public const string DeckState = "deck.state";
+    public const string DeckExecute = "deck.execute";
+    public const string DeckExecuted = "deck.executed";
+
+    // Window Switcher (Phase 8)
+    public const string WindowsList = "windows.list";
+    public const string WindowsState = "windows.state";
+    public const string WindowsFocus = "windows.focus";
+    public const string WindowsMinimize = "windows.minimize";
+    public const string WindowsMaximize = "windows.maximize";
+    public const string WindowsClose = "windows.close";
+
+    // System Telemetry & Display (Phase 8)
+    public const string TelemetrySubscribe = "telemetry.subscribe";
+    public const string TelemetryUnsubscribe = "telemetry.unsubscribe";
+    public const string TelemetryRequest = "telemetry.request";
+    public const string TelemetryState = "telemetry.state";
+    public const string DisplaySetBrightness = "display.setBrightness";
 }
