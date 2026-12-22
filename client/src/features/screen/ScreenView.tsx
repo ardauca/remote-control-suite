@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useScreenStore, ScreenPreset } from '../../stores/screenStore';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
+import { useTranslation } from '../../i18n/useTranslation';
 import { decodeBinaryFrame } from './screenDecoder';
 import { 
   Play, 
@@ -26,6 +27,7 @@ interface ScreenViewProps {
 }
 
 export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
+  const { t } = useTranslation();
   const { 
     isStreaming, 
     activePreset, 
@@ -726,29 +728,29 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   };
 
   const presetsConfig: Array<{ id: ScreenPreset; label: string; sub: string; icon: React.FC<{ className?: string }> }> = [
-    { id: 'mobile', label: 'Mobile', sub: '8 FPS • 540p', icon: Smartphone },
-    { id: 'balanced', label: 'Balanced', sub: '15 FPS • 720p', icon: Wifi },
-    { id: 'high', label: 'Wi-Fi HD', sub: '25 FPS • 1080p', icon: Maximize2 },
-    { id: 'snapshot', label: 'Snapshot', sub: '0 MB • Static', icon: Camera }
+    { id: 'mobile', label: t('scr.presetMobile'), sub: '8 FPS • 540p', icon: Smartphone },
+    { id: 'balanced', label: t('scr.presetBalanced'), sub: '15 FPS • 720p', icon: Wifi },
+    { id: 'high', label: t('scr.presetHigh'), sub: '25 FPS • 1080p', icon: Maximize2 },
+    { id: 'snapshot', label: t('scr.presetSnapshot'), sub: t('scr.presetSnapshotSub'), icon: Camera }
   ];
 
   const modeHint = interactionMode === 'scroll'
-    ? '1-finger drag to scroll PC'
+    ? t('scr.hintScroll')
     : interactionMode === 'zoom'
-    ? 'Drag to pan • Pinch to zoom'
-    : 'Tap to click • 2-finger scroll';
+    ? t('scr.hintZoom')
+    : t('scr.hintClick');
 
   const renderModeToggle = (compact = false) => {
     const modes: Array<{ id: 'click' | 'scroll' | 'zoom'; label: string; icon: React.FC<{ className?: string }> }> = [
-      { id: 'click', label: 'Click', icon: MousePointer },
-      { id: 'scroll', label: 'Scroll', icon: ChevronsUpDown },
-      { id: 'zoom', label: 'Zoom', icon: Move }
+      { id: 'click', label: t('scr.modeClick'), icon: MousePointer },
+      { id: 'scroll', label: t('scr.modeScroll'), icon: ChevronsUpDown },
+      { id: 'zoom', label: t('scr.modeZoom'), icon: Move }
     ];
 
     return (
       <div
         role="group"
-        aria-label="Screen interaction mode"
+        aria-label={t('scr.modeGroupAria')}
         className={`grid grid-cols-3 gap-1 bg-dark-900/95 p-1 rounded-xl border border-slate-700/80 ${compact ? 'w-full sm:w-auto min-w-[210px]' : 'w-full'}`}
       >
         {modes.map((m) => {
@@ -841,8 +843,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
 
         {frameStalled && (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 rounded-xl border border-amber-400/30 bg-dark-950/90 px-3 py-2 text-center shadow-lg backdrop-blur-sm">
-            <p className="text-[11px] font-semibold text-amber-200">Screen temporarily unavailable</p>
-            <p className="mt-0.5 text-[10px] leading-snug text-slate-300">If a Windows security prompt is open, approve it on the PC. Screen control resumes when it closes.</p>
+            <p className="text-[11px] font-semibold text-amber-200">{t('scr.stalledTitle')}</p>
+            <p className="mt-0.5 text-[10px] leading-snug text-slate-300">{t('scr.stalledDesc')}</p>
           </div>
         )}
       </div>
@@ -895,11 +897,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   toggleFullscreen();
                 }}
                 className="h-11 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-rose-950/60 border border-rose-400/40 active:scale-95 transition-all select-none"
-                title="Exit Fullscreen"
-                aria-label="Exit Fullscreen"
+                title={t('scr.exit')}
+                aria-label={t('scr.exit')}
               >
                 <X className="w-4 h-4 text-white" />
-                <span className="font-bold tracking-wide">Exit</span>
+                <span className="font-bold tracking-wide">{t('scr.exit')}</span>
               </button>
 
               {/* Direct 90° Rotation Toggle */}
@@ -915,8 +917,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                     ? 'bg-brand-600 text-white border-brand-400 shadow-brand-500/30'
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                 }`}
-                title={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
-                aria-label={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
+                title={isRotated90 ? t('scr.portrait') : t('scr.landscape')}
+                aria-label={isRotated90 ? t('scr.portrait') : t('scr.landscape')}
               >
                 <RotateCw className={`w-4 h-4 ${isRotated90 ? 'text-white' : 'text-amber-400'}`} />
                 <span>90°</span>
@@ -932,8 +934,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   }}
                   disabled={zoom <= 1}
                   className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
-                  title="Zoom Out"
-                  aria-label="Zoom Out"
+                  title={t('scr.zoomOut')}
+                  aria-label={t('scr.zoomOut')}
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
@@ -946,8 +948,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                     setPan({ x: 0, y: 0 });
                   }}
                   className="px-1.5 text-xs font-mono font-bold text-cyan-400 active:scale-95"
-                  title="Reset Zoom"
-                  aria-label="Reset Zoom"
+                  title={t('scr.zoomReset')}
+                  aria-label={t('scr.zoomReset')}
                 >
                   {zoom.toFixed(1)}x
                 </button>
@@ -959,8 +961,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   }}
                   disabled={zoom >= 3}
                   className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
-                  title="Zoom In"
-                  aria-label="Zoom In"
+                  title={t('scr.zoomIn')}
+                  aria-label={t('scr.zoomIn')}
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
@@ -982,14 +984,14 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-bold text-white flex items-center gap-1.5">
                   <MousePointer className="w-4 h-4 text-cyan-400" />
-                  Screen Mirror & Stream
+                  {t('scr.title')}
                 </h2>
                 <span className={`px-1.5 py-0.5 text-[9px] font-bold rounded-md border tracking-wider ${
                   isStreaming 
                     ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30 animate-pulse' 
                     : 'bg-slate-800 text-slate-400 border-slate-700'
                 }`}>
-                  {isStreaming ? 'LIVE' : 'PAUSED'}
+                  {isStreaming ? t('scr.live') : t('scr.paused')}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -1003,11 +1005,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
               <button
                 onClick={toggleFullscreen}
                 className="h-9 px-3 rounded-xl bg-gradient-to-r from-brand-600 to-cyan-500 hover:from-brand-500 hover:to-cyan-400 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-brand-500/30 border border-brand-400/30 active:scale-95 transition-all select-none"
-                title="Open Fullscreen"
-                aria-label="Open Fullscreen"
+                title={t('scr.fullscreen')}
+                aria-label={t('scr.fullscreen')}
               >
                 <Maximize2 className="w-3.5 h-3.5" />
-                <span>Fullscreen</span>
+                <span>{t('scr.fullscreen')}</span>
               </button>
 
               {/* 90° Rotate Button */}
@@ -1021,8 +1023,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                     ? 'bg-brand-600 text-white border-brand-400 shadow-brand-500/20' 
                     : 'bg-dark-800 hover:bg-dark-700 text-slate-300 border-slate-700'
                 }`}
-                title="Rotate View 90°"
-                aria-label="Rotate View 90°"
+                title={t('scr.rotate')}
+                aria-label={t('scr.rotate')}
               >
                 <RotateCw className="w-4 h-4 text-amber-400" />
               </button>
@@ -1033,8 +1035,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   vibrate(15);
                   requestSnapshot();
                 }}
-                title="Take Snapshot"
-                aria-label="Take Snapshot"
+                title={t('scr.snapshot')}
+                aria-label={t('scr.snapshot')}
                 className="w-9 h-9 rounded-xl bg-dark-800 hover:bg-dark-700 text-slate-300 border border-slate-700 flex items-center justify-center active:scale-95 transition-all shadow-sm"
               >
                 <Camera className="w-4 h-4" />
@@ -1043,8 +1045,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
               {/* Play/Pause Button */}
               <button
                 onClick={toggleStream}
-                title={isStreaming ? 'Pause Stream' : 'Resume Stream'}
-                aria-label={isStreaming ? 'Pause Stream' : 'Resume Stream'}
+                title={isStreaming ? t('scr.pause') : t('scr.resume')}
+                aria-label={isStreaming ? t('scr.pause') : t('scr.resume')}
                 className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all active:scale-95 shadow-sm ${
                   isStreaming
                     ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
@@ -1069,14 +1071,14 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                 <div className="w-12 h-12 rounded-2xl bg-dark-800 border border-slate-700 flex items-center justify-center mb-2.5 shadow-xl">
                   <Play className="w-6 h-6 text-cyan-400 fill-current ml-0.5" />
                 </div>
-                <h4 className="text-sm font-bold text-white mb-0.5">Stream Paused</h4>
-                <p className="text-[11px] text-slate-400 max-w-xs mb-3">Screen mirroring is paused to save data and battery.</p>
+                <h4 className="text-sm font-bold text-white mb-0.5">{t('scr.pausedTitle')}</h4>
+                <p className="text-[11px] text-slate-400 max-w-xs mb-3">{t('scr.pausedDesc')}</p>
                 <button
                   onClick={toggleStream}
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-cyan-500 hover:brightness-110 active:scale-95 text-white font-bold text-xs shadow-lg shadow-brand-500/30 flex items-center gap-1.5 transition-all"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Resume Stream
+                  {t('scr.resumeBtn')}
                 </button>
               </div>
             )}
@@ -1088,7 +1090,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
 
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 pl-1">
-                <span className="text-[11px] font-semibold text-slate-400">Scale:</span>
+                <span className="text-[11px] font-semibold text-slate-400">{t('scr.scale')}</span>
                 <span className="px-2 py-0.5 rounded-md bg-dark-900 border border-slate-700 text-xs font-mono font-bold text-cyan-400">
                   {zoom.toFixed(1)}x
                 </span>
@@ -1100,8 +1102,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   onClick={() => handleZoomChange(-0.5)}
                   disabled={zoom <= 1}
                   className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
-                  title="Zoom Out"
-                  aria-label="Zoom Out"
+                  title={t('scr.zoomOut')}
+                  aria-label={t('scr.zoomOut')}
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
@@ -1114,8 +1116,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                     setPan({ x: 0, y: 0 });
                   }}
                   className="px-2.5 h-8 rounded-lg bg-dark-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-300 hover:text-cyan-400 active:scale-95 transition-all"
-                  title="Reset Zoom"
-                  aria-label="Reset Zoom"
+                  title={t('scr.zoomReset')}
+                  aria-label={t('scr.zoomReset')}
                 >
                   1.0x
                 </button>
@@ -1125,8 +1127,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                   onClick={() => handleZoomChange(0.5)}
                   disabled={zoom >= 3}
                   className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
-                  title="Zoom In"
-                  aria-label="Zoom In"
+                  title={t('scr.zoomIn')}
+                  aria-label={t('scr.zoomIn')}
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
@@ -1139,7 +1141,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                 <Wifi className="w-3.5 h-3.5 text-brand-400" />
-                Stream Profile
+                {t('scr.profile')}
               </span>
               <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded-md bg-dark-900 border border-slate-700/80 text-cyan-400">
                 {presetsConfig.find(p => p.id === activePreset)?.label}
@@ -1175,7 +1177,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
             <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5 px-1 font-mono">
               <span>{presetsConfig.find(p => p.id === activePreset)?.sub}</span>
               <span className="text-amber-400/90 font-medium">
-                {telemetry?.estimatedGbPerHour ? `Est. ~${telemetry.estimatedGbPerHour} GB/hr` : 'Battery Saver Mode'}
+                {telemetry?.estimatedGbPerHour ? t('scr.estPerHour', { val: telemetry.estimatedGbPerHour }) : t('scr.batterySaver')}
               </span>
             </div>
           </div>
@@ -1202,7 +1204,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
               </div>
 
               <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 hover:text-white px-2 py-0.5 rounded-lg bg-dark-900 border border-slate-700/80 transition-colors">
-                <span>{showNormalTelemetry ? 'Hide' : 'Details'}</span>
+                <span>{showNormalTelemetry ? t('scr.hide') : t('scr.details')}</span>
                 {showNormalTelemetry ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </div>
             </div>
@@ -1211,27 +1213,27 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
             {showNormalTelemetry && (
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-2.5 mt-2 border-t border-slate-800 text-center font-mono animate-fadeIn">
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">Capture</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricCapture')}</div>
                   <div className="text-xs font-bold text-slate-300">{telemetry?.captureDurationMs ?? 0}ms</div>
                 </div>
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">Encode</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricEncode')}</div>
                   <div className="text-xs font-bold text-slate-300">{telemetry?.encodeDurationMs ?? 0}ms</div>
                 </div>
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">Network</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricNetwork')}</div>
                   <div className="text-xs font-bold text-slate-300">{telemetry?.sendDurationMs ?? 0}ms</div>
                 </div>
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">Decode</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricDecode')}</div>
                   <div className="text-xs font-bold text-cyan-400">{clientDecodeMs}ms</div>
                 </div>
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">RTT</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricRtt')}</div>
                   <div className="text-xs font-bold text-slate-300">{latency}ms</div>
                 </div>
                 <div className="bg-dark-900 rounded-lg p-1.5 border border-slate-800">
-                  <div className="text-[9px] text-slate-500">Dropped</div>
+                  <div className="text-[9px] text-slate-500">{t('scr.metricDropped')}</div>
                   <div className="text-xs font-bold text-rose-400">{telemetry?.droppedFrames ?? 0}</div>
                 </div>
               </div>

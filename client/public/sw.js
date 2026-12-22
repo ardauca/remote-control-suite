@@ -1,8 +1,10 @@
-const CACHE_NAME = 'remote-suite-v9';
+const CACHE_NAME = 'remote-suite-v10';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/manifest.json'
+  '/manifest.json',
+  '/icons/icon-192.png',
+  '/icons/apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {

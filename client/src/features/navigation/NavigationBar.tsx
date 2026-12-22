@@ -1,5 +1,6 @@
 import React from 'react';
 import { Keyboard, Menu, Monitor, MousePointer, PlaySquare } from 'lucide-react';
+import { useTranslation } from '../../i18n/useTranslation';
 
 export type TabType = 'remote' | 'keyboard' | 'screen' | 'media' | 'more';
 
@@ -9,12 +10,14 @@ interface NavigationBarProps {
 }
 
 export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabChange }) => {
+  const { t } = useTranslation();
+
   const tabs = [
-    { id: 'remote' as TabType, label: 'Touchpad', icon: MousePointer },
-    { id: 'keyboard' as TabType, label: 'Keyboard', icon: Keyboard },
-    { id: 'screen' as TabType, label: 'Screen', icon: Monitor },
-    { id: 'media' as TabType, label: 'Media', icon: PlaySquare },
-    { id: 'more' as TabType, label: 'More', icon: Menu },
+    { id: 'remote' as TabType, label: t('nav.touchpad'), icon: MousePointer },
+    { id: 'keyboard' as TabType, label: t('nav.keyboard'), icon: Keyboard },
+    { id: 'screen' as TabType, label: t('nav.screen'), icon: Monitor },
+    { id: 'media' as TabType, label: t('nav.media'), icon: PlaySquare },
+    { id: 'more' as TabType, label: t('nav.more'), icon: Menu },
   ];
 
   const handleSelectTab = (id: TabType) => {
@@ -25,7 +28,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabCh
   };
 
   return (
-    <nav className="shrink-0 bg-dark-900/95 backdrop-blur-2xl border-t border-slate-800/80 safe-bottom z-30" aria-label="Main Navigation">
+    <nav className="shrink-0 bg-dark-900/95 backdrop-blur-2xl border-t border-slate-800/80 safe-bottom z-30" aria-label={t('nav.mainAria')}>
       <div className="flex items-center justify-around px-2 py-1.5 max-w-md mx-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -33,6 +36,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabCh
           return (
             <button
               key={tab.id}
+              type="button"
               onClick={() => handleSelectTab(tab.id)}
               aria-label={tab.label}
               aria-current={isActive ? 'page' : undefined}
@@ -44,7 +48,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabCh
               }`}
             >
               <Icon className={`w-5 h-5 mb-0.5 transition-transform ${isActive ? 'scale-110 text-brand-400' : ''}`} />
-              <span className="text-[10px] tracking-tight">{tab.label}</span>
+              <span className="text-[10px] tracking-tight truncate max-w-full">{tab.label}</span>
             </button>
           );
         })}

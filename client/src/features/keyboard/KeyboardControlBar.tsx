@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { wsClient } from '../../protocol/wsClient';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useTranslation } from '../../i18n/useTranslation';
 import { 
   DEFAULT_SHORTCUTS, 
   MacroManager, 
@@ -29,6 +30,7 @@ interface KeyboardControlBarProps {
 }
 
 export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocusInput = false, onAutoFocusHandled }) => {
+  const { t } = useTranslation();
   const connectionStatus = useConnectionStore((s) => s.status);
   const [textInput, setTextInput] = useState('');
   const [modifiers, setModifiers] = useState<Record<string, ModifierState>>({
@@ -279,8 +281,8 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
           autoCorrect="on"
           spellCheck={true}
           enterKeyHint="send"
-          aria-label="Type or dictate text to the PC"
-          placeholder="Type or dictate to PC (Turkish / emoji supported)..."
+          aria-label={t('kb.inputAria')}
+          placeholder={t('kb.placeholder')}
           className="flex-1 bg-dark-900/90 text-white placeholder-slate-500 text-xs px-3.5 py-2.5 rounded-xl border border-slate-700 focus:outline-none focus:border-brand-500 font-sans"
         />
         {/* Dismiss keyboard button for iOS */}
@@ -290,8 +292,8 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
             if ('vibrate' in navigator) navigator.vibrate(6);
             inputRef.current?.blur();
           }}
-          title="Dismiss Keyboard"
-          aria-label="Dismiss Keyboard"
+          title={t('kb.dismiss')}
+          aria-label={t('kb.dismiss')}
           className="p-2.5 rounded-xl bg-dark-700 hover:bg-dark-600 text-slate-300 border border-slate-600/50 active:scale-95 transition-all flex items-center justify-center shrink-0"
         >
           <ChevronDown className="w-4 h-4" />
@@ -303,8 +305,8 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
             flushPendingText();
             sendSpecialKey('ENTER');
           }}
-          title="Send text and press Enter"
-          aria-label="Send text and press Enter"
+          title={t('kb.sendEnter')}
+          aria-label={t('kb.sendEnter')}
           className="p-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white shadow-md shadow-brand-500/20 active:scale-95 transition-all shrink-0"
         >
           <CornerDownLeft className="w-4 h-4" />
@@ -332,7 +334,7 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
             >
               <span>{mod}</span>
               <span className="text-[8px] font-normal opacity-70">
-                {isLocked ? 'LOCKED' : isSticky ? 'ONCE' : 'OFF'}
+                {isLocked ? t('kb.locked') : isSticky ? t('kb.once') : t('kb.off')}
               </span>
             </button>
           );
@@ -341,11 +343,11 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
         {/* Release All Panic Button */}
         <button
           onClick={handleReleaseAll}
-          title="Release all held keys"
+          title={t('kb.releaseAllTitle')}
           className="py-2 px-1 rounded-xl text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700 hover:text-rose-400 flex flex-col items-center justify-center active:scale-95"
         >
           <RotateCcw className="w-3.5 h-3.5 mb-0.5" />
-          <span className="text-[8px] font-normal">RESET</span>
+          <span className="text-[8px] font-normal">{t('kb.reset')}</span>
         </button>
       </div>
 
@@ -385,7 +387,7 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
           onClick={() => sendSpecialKey('SPACE')}
           className="py-2 rounded-xl text-xs font-semibold bg-dark-800 text-slate-300 border border-slate-700/80 active:bg-dark-700"
         >
-          Space
+          {t('kb.space')}
         </button>
       </div>
 
@@ -423,7 +425,7 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
           onClick={() => setShowFKeys(!showFKeys)}
           className="w-full px-3 py-2 text-[11px] font-semibold text-slate-400 hover:text-slate-200 flex items-center justify-between"
         >
-          <span>Function Keys (F1 - F12)</span>
+          <span>{t('kb.fKeys')}</span>
           {showFKeys ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
         {showFKeys && (
@@ -446,32 +448,32 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
         <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider px-1">
           <span className="flex items-center gap-1">
             <Zap className="w-3 h-3 text-amber-400" />
-            Quick Shortcuts
+            {t('kb.quickShortcuts')}
           </span>
           <button
             onClick={() => setShowAddShortcut(!showAddShortcut)}
             className="text-brand-400 hover:text-brand-300 flex items-center gap-1 font-normal lowercase text-[10px]"
           >
             <Plus className="w-3 h-3" />
-            add custom
+            {t('kb.addCustom')}
           </button>
         </div>
 
         {/* Custom Shortcut Creator */}
         {showAddShortcut && (
           <form onSubmit={handleSaveCustom} className="bg-dark-800 rounded-2xl p-3 border border-slate-700 space-y-2.5 animate-fadeIn">
-            <div className="text-xs font-semibold text-slate-200">Create Custom Shortcut</div>
+            <div className="text-xs font-semibold text-slate-200">{t('kb.createCustom')}</div>
             <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="Shortcut Name (e.g. Save As)"
+                placeholder={t('kb.shortcutNamePlaceholder')}
                 value={newShortcutName}
                 onChange={(e) => setNewShortcutName(e.target.value)}
                 className="flex-1 bg-dark-900 text-white text-xs px-3 py-2 rounded-xl border border-slate-700"
               />
               <input
                 type="text"
-                placeholder="Key (S)"
+                placeholder={t('kb.keyPlaceholder')}
                 maxLength={5}
                 value={newShortcutKey}
                 onChange={(e) => setNewShortcutKey(e.target.value)}
@@ -506,7 +508,7 @@ export const KeyboardControlBar: React.FC<KeyboardControlBarProps> = ({ autoFocu
                 type="submit"
                 className="ml-auto px-3 py-1 bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold rounded-xl"
               >
-                Save
+                {t('common.save')}
               </button>
             </div>
           </form>

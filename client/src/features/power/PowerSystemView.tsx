@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { usePowerStore } from '../../stores/powerStore';
+import { useTranslation } from '../../i18n/useTranslation';
 import { 
   Power, 
   Moon, 
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 
 export const PowerSystemView: React.FC = () => {
+  const { t } = useTranslation();
   const { 
     powerStatus, 
     executePowerAction, 
@@ -61,15 +63,15 @@ export const PowerSystemView: React.FC = () => {
       setConfirmDialog({
         isOpen: true,
         action: 'shutdown',
-        title: 'Shut Down Computer',
-        description: 'Your PC will be shut down immediately. Any unsaved work may be lost. Are you sure you want to proceed?'
+        title: t('pwr.confirmShutdownTitle'),
+        description: t('pwr.confirmShutdownDesc')
       });
     } else {
       setConfirmDialog({
         isOpen: true,
         action: 'restart',
-        title: 'Restart Computer',
-        description: 'Your PC will restart immediately. Any unsaved work may be lost. Are you sure you want to proceed?'
+        title: t('pwr.confirmRestartTitle'),
+        description: t('pwr.confirmRestartDesc')
       });
     }
   };
@@ -112,21 +114,21 @@ export const PowerSystemView: React.FC = () => {
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               <Power className="w-5 h-5 text-rose-400" />
-              System & Power Control
+              {t('pwr.title')}
             </h2>
             <span className="px-1.5 py-0.5 text-[10px] font-bold bg-rose-500/20 text-rose-400 rounded-md border border-rose-500/30">
               v2.0
             </span>
           </div>
-          <p className="text-xs text-slate-400">Workstation power states, sleep mode, and timed shutdown</p>
+          <p className="text-xs text-slate-400">{t('pwr.subtitle')}</p>
         </div>
         <button
           onClick={() => {
             vibrate(10);
             requestPowerStatus();
           }}
-          title="Refresh power status"
-          aria-label="Refresh power status"
+          title={t('pwr.refresh')}
+          aria-label={t('pwr.refresh')}
           className="p-2 rounded-xl bg-dark-800 hover:bg-dark-700 text-slate-400 hover:text-white border border-slate-700 active:scale-95 transition-all"
         >
           <RefreshCw className="w-4 h-4" />
@@ -143,7 +145,7 @@ export const PowerSystemView: React.FC = () => {
               </div>
               <div>
                 <span className="text-[10px] uppercase font-bold tracking-wider text-amber-400">
-                  {powerStatus.action === 'restart' ? 'Scheduled Restart Active' : 'Scheduled Shutdown Active'}
+                  {powerStatus.action === 'restart' ? t('pwr.scheduledRestart') : t('pwr.scheduledShutdown')}
                 </span>
                 <div className="text-2xl font-black font-mono text-white tracking-tight">
                   {formatCountdown(powerStatus.remainingSeconds)}
@@ -158,11 +160,11 @@ export const PowerSystemView: React.FC = () => {
               }}
               className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 active:scale-95 text-xs font-bold transition-all"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
           <p className="text-[11px] text-slate-400 mt-2">
-            Windows will {powerStatus.action === 'restart' ? 'restart automatically' : 'shut down completely'}. Tap Cancel at any time.
+            {powerStatus.action === 'restart' ? t('pwr.scheduledRestartDesc') : t('pwr.scheduledShutdownDesc')}
           </p>
         </div>
       )}
@@ -172,7 +174,7 @@ export const PowerSystemView: React.FC = () => {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-200 uppercase tracking-wider">
             <Clock className="w-4 h-4 text-brand-400" />
-            Timed Auto-Shutdown
+            {t('pwr.timedTitle')}
           </div>
 
           {/* Action toggle (Shutdown vs Restart) */}
@@ -188,7 +190,7 @@ export const PowerSystemView: React.FC = () => {
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Shutdown
+              {t('pwr.shutdown')}
             </button>
             <button
               onClick={() => {
@@ -201,7 +203,7 @@ export const PowerSystemView: React.FC = () => {
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Restart
+              {t('pwr.restart')}
             </button>
           </div>
         </div>
@@ -234,7 +236,7 @@ export const PowerSystemView: React.FC = () => {
               placeholder="Duration"
               aria-label="Shutdown timer minutes"
             />
-            <span className="absolute right-3 top-3 text-xs text-slate-400 font-medium pointer-events-none">min</span>
+            <span className="absolute right-3 top-3 text-xs text-slate-400 font-medium pointer-events-none">{t('pwr.min')}</span>
           </div>
 
           {/* Quick +10m */}
@@ -257,7 +259,7 @@ export const PowerSystemView: React.FC = () => {
             className="h-11 px-4 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 active:scale-95 text-white font-bold text-xs shadow-md shadow-brand-500/25 transition-all flex items-center gap-1.5"
           >
             <Clock className="w-4 h-4" />
-            Start
+            {t('pwr.start')}
           </button>
         </form>
       </div>
@@ -265,7 +267,7 @@ export const PowerSystemView: React.FC = () => {
       {/* 4. Instant Power Controls */}
       <div className="shrink-0 bg-dark-800/80 rounded-3xl p-5 border border-slate-700/60 shadow-xl space-y-3.5">
         <div className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-          Instant Power & Session
+          {t('pwr.instantTitle')}
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
@@ -274,32 +276,32 @@ export const PowerSystemView: React.FC = () => {
             onClick={() => handleInstantAction('lock')}
             className="h-20 rounded-2xl bg-dark-900 border border-slate-700 hover:border-sky-500/50 active:bg-sky-950/20 active:scale-95 text-slate-200 flex flex-col items-center justify-center gap-1.5 transition-all shadow-md"
             title="Lock PC (Win + L)"
-            aria-label="Lock PC"
+            aria-label={t('pwr.lock')}
           >
             <Lock className="w-6 h-6 text-sky-400" />
-            <span className="text-[11px] font-bold">Lock</span>
+            <span className="text-[11px] font-bold">{t('pwr.lock')}</span>
           </button>
 
           {/* Sleep Mode */}
           <button
             onClick={() => handleInstantAction('sleep')}
             className="h-20 rounded-2xl bg-dark-900 border border-slate-700 hover:border-indigo-500/50 active:bg-indigo-950/20 active:scale-95 text-slate-200 flex flex-col items-center justify-center gap-1.5 transition-all shadow-md"
-            title="Put PC to Sleep"
-            aria-label="Sleep Mode"
+            title={t('pwr.sleep')}
+            aria-label={t('pwr.sleep')}
           >
             <Moon className="w-6 h-6 text-indigo-400" />
-            <span className="text-[11px] font-bold">Sleep</span>
+            <span className="text-[11px] font-bold">{t('pwr.sleep')}</span>
           </button>
 
           {/* Turn Off Display */}
           <button
             onClick={() => handleInstantAction('displayOff')}
             className="h-20 rounded-2xl bg-dark-900 border border-slate-700 hover:border-purple-500/50 active:bg-purple-950/20 active:scale-95 text-slate-200 flex flex-col items-center justify-center gap-1.5 transition-all shadow-md"
-            title="Turn Off Display"
-            aria-label="Turn Off Display"
+            title={t('pwr.displayOff')}
+            aria-label={t('pwr.displayOff')}
           >
             <Monitor className="w-6 h-6 text-purple-400" />
-            <span className="text-[11px] font-bold">Display Off</span>
+            <span className="text-[11px] font-bold">{t('pwr.displayOff')}</span>
           </button>
         </div>
 
@@ -309,22 +311,22 @@ export const PowerSystemView: React.FC = () => {
           <button
             onClick={() => promptDangerousAction('restart')}
             className="h-14 rounded-2xl bg-dark-900 border-2 border-amber-600/40 hover:bg-amber-950/20 active:scale-95 text-amber-300 flex items-center justify-center gap-2 font-bold text-xs transition-all shadow-md"
-            title="Restart PC"
-            aria-label="Restart PC"
+            title={t('pwr.restartPc')}
+            aria-label={t('pwr.restartPc')}
           >
             <RotateCcw className="w-4 h-4 text-amber-400" />
-            Restart PC
+            {t('pwr.restartPc')}
           </button>
 
           {/* Shutdown Button */}
           <button
             onClick={() => promptDangerousAction('shutdown')}
             className="h-14 rounded-2xl bg-dark-900 border-2 border-rose-600/40 hover:bg-rose-950/20 active:scale-95 text-rose-300 flex items-center justify-center gap-2 font-bold text-xs transition-all shadow-md"
-            title="Shut Down PC"
-            aria-label="Shut Down PC"
+            title={t('pwr.shutdownPc')}
+            aria-label={t('pwr.shutdownPc')}
           >
             <Power className="w-4 h-4 text-rose-400" />
-            Shut Down PC
+            {t('pwr.shutdownPc')}
           </button>
         </div>
       </div>
@@ -332,7 +334,7 @@ export const PowerSystemView: React.FC = () => {
       {/* 5. Windows System Utilities */}
       <div className="shrink-0 bg-dark-800/80 rounded-3xl p-5 border border-slate-700/60 shadow-xl space-y-3.5">
         <div className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-          Windows System Utilities
+          {t('pwr.utilitiesTitle')}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -340,12 +342,12 @@ export const PowerSystemView: React.FC = () => {
           <button
             onClick={() => handleInstantAction('taskManager')}
             className="h-14 rounded-2xl bg-dark-900 border border-slate-700 hover:border-emerald-500/50 active:scale-95 text-slate-200 flex items-center gap-2.5 px-3.5 transition-all shadow-md"
-            title="Task Manager"
-            aria-label="Task Manager"
+            title={t('pwr.taskMgr')}
+            aria-label={t('pwr.taskMgr')}
           >
             <Activity className="w-5 h-5 text-emerald-400 shrink-0" />
             <div className="text-left">
-              <div className="text-xs font-bold leading-tight">Task Manager</div>
+              <div className="text-xs font-bold leading-tight">{t('pwr.taskMgr')}</div>
               <div className="text-[10px] text-slate-500 font-mono">Taskmgr</div>
             </div>
           </button>
@@ -354,12 +356,12 @@ export const PowerSystemView: React.FC = () => {
           <button
             onClick={() => handleInstantAction('showDesktop')}
             className="h-14 rounded-2xl bg-dark-900 border border-slate-700 hover:border-cyan-500/50 active:scale-95 text-slate-200 flex items-center gap-2.5 px-3.5 transition-all shadow-md"
-            title="Show Desktop (Win + D)"
-            aria-label="Show Desktop"
+            title={t('pwr.showDesktop')}
+            aria-label={t('pwr.showDesktop')}
           >
             <Layout className="w-5 h-5 text-cyan-400 shrink-0" />
             <div className="text-left">
-              <div className="text-xs font-bold leading-tight">Show Desktop</div>
+              <div className="text-xs font-bold leading-tight">{t('pwr.showDesktop')}</div>
               <div className="text-[10px] text-slate-500 font-mono">Win + D</div>
             </div>
           </button>
@@ -368,12 +370,12 @@ export const PowerSystemView: React.FC = () => {
           <button
             onClick={() => handleInstantAction('taskView')}
             className="h-14 rounded-2xl bg-dark-900 border border-slate-700 hover:border-blue-500/50 active:scale-95 text-slate-200 flex items-center gap-2.5 px-3.5 transition-all shadow-md"
-            title="Task View (Win + Tab)"
-            aria-label="Task View"
+            title={t('pwr.taskView')}
+            aria-label={t('pwr.taskView')}
           >
             <Layers className="w-5 h-5 text-blue-400 shrink-0" />
             <div className="text-left">
-              <div className="text-xs font-bold leading-tight">Task View</div>
+              <div className="text-xs font-bold leading-tight">{t('pwr.taskView')}</div>
               <div className="text-[10px] text-slate-500 font-mono">Win + Tab</div>
             </div>
           </button>
@@ -382,12 +384,12 @@ export const PowerSystemView: React.FC = () => {
           <button
             onClick={() => handleInstantAction('screenshot')}
             className="h-14 rounded-2xl bg-dark-900 border border-slate-700 hover:border-amber-500/50 active:scale-95 text-slate-200 flex items-center gap-2.5 px-3.5 transition-all shadow-md"
-            title="Snipping Tool / Screenshot"
-            aria-label="Screenshot"
+            title={t('pwr.screenshot')}
+            aria-label={t('pwr.screenshot')}
           >
             <Camera className="w-5 h-5 text-amber-400 shrink-0" />
             <div className="text-left">
-              <div className="text-xs font-bold leading-tight">Screenshot</div>
+              <div className="text-xs font-bold leading-tight">{t('pwr.screenshot')}</div>
               <div className="text-[10px] text-slate-500 font-mono">Win+Shift+S</div>
             </div>
           </button>
@@ -404,7 +406,7 @@ export const PowerSystemView: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">{confirmDialog.title}</h3>
-                <p className="text-xs text-rose-400 font-semibold tracking-wide uppercase">Confirmation Required</p>
+                <p className="text-xs text-rose-400 font-semibold tracking-wide uppercase">{t('pwr.confirmRequired')}</p>
               </div>
             </div>
 
@@ -417,13 +419,13 @@ export const PowerSystemView: React.FC = () => {
                 onClick={() => setConfirmDialog({ isOpen: false, action: null, title: '', description: '' })}
                 className="flex-1 h-12 rounded-2xl bg-dark-800 hover:bg-dark-700 text-slate-300 font-bold text-xs border border-slate-700 active:scale-95 transition-all"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 onClick={confirmDangerousAction}
                 className="flex-1 h-12 rounded-2xl bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white font-bold text-xs shadow-lg shadow-rose-600/30 active:scale-95 transition-all"
               >
-                Yes, Proceed
+                {t('pwr.yesProceed')}
               </button>
             </div>
           </div>

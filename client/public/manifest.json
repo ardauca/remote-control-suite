@@ -1,7 +1,7 @@
 {
   "name": "Remote Control Suite",
   "short_name": "Remote PC",
-  "description": "High-performance PC remote control for iPhone",
+  "description": "iPhone için yüksek performanslı Windows uzaktan kumanda",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",
@@ -9,8 +9,20 @@
   "theme_color": "#0b0f19",
   "icons": [
     {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
       "src": "/favicon.ico",
-      "sizes": "64x64 32x32 24x24 16x16",
+      "sizes": "48x48 32x32 16x16",
       "type": "image/x-icon"
     }
   ]
