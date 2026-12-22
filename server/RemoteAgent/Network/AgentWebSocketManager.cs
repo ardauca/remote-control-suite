@@ -558,11 +558,15 @@ public class AgentWebSocketManager
                 case ActionTypes.MouseScroll:
                     if (root.TryGetProperty("payload", out var scrollPayload))
                     {
+                        bool precise = scrollPayload.TryGetProperty("precise", out var preciseProp) &&
+                                       (preciseProp.ValueKind == JsonValueKind.True || preciseProp.ValueKind == JsonValueKind.False) &&
+                                       preciseProp.GetBoolean();
                         int dx = scrollPayload.TryGetProperty("dx", out var dxProp) && dxProp.ValueKind == JsonValueKind.Number ? dxProp.GetInt32() : 0;
                         int dy = scrollPayload.TryGetProperty("dy", out var dyProp) && dyProp.ValueKind == JsonValueKind.Number ? dyProp.GetInt32() : 0;
-                        dx = Math.Clamp(dx, -2000, 2000);
-                        dy = Math.Clamp(dy, -2000, 2000);
-                        _inputSimulator.MouseScroll(dx, dy);
+                        int limit = precise ? 1200 : 2000;
+                        dx = Math.Clamp(dx, -limit, limit);
+                        dy = Math.Clamp(dy, -limit, limit);
+                        _inputSimulator.MouseScroll(dx, dy, precise);
                     }
                     break;
 
@@ -866,8 +870,13 @@ public class AgentWebSocketManager
                         string tBtn = touchPayload.TryGetProperty("button", out var tbP) ? tbP.GetString() ?? "left" : "left";
                         if (!IsValidMouseButton(tBtn)) tBtn = "left";
 
+                        int monitorIndex = touchPayload.TryGetProperty("monitorIndex", out var monIdxProp) && monIdxProp.ValueKind == JsonValueKind.Number
+                            ? monIdxProp.GetInt32()
+                            : 0;
                         var screens = System.Windows.Forms.Screen.AllScreens;
-                        var targetScreen = screens.Length > 0 ? screens[0] : null;
+                        var targetScreen = screens.Length > 0
+                            ? (monitorIndex >= 0 && monitorIndex < screens.Length ? screens[monitorIndex] : screens[0])
+                            : null;
                         if (targetScreen != null)
                         {
                             int absX = targetScreen.Bounds.X + (int)Math.Round(normX * targetScreen.Bounds.Width);
@@ -902,18 +911,33 @@ public class AgentWebSocketManager
 
                             if (detectTextInputFocus)
                             {
-                                // Give the target app time to update focus; some UI Automation providers lag behind the click.
-                                bool textInputFocused = false;
-                                for (var attempt = 0; attempt < 4 && !textInputFocused; attempt++)
+                                // Run focus detection off the WebSocket receive loop so clicks never block for 400ms.
+                                _ = Task.Run(async () =>
                                 {
-                                    await Task.Delay(100);
-                                    textInputFocused = FocusedTextInputDetector.IsTextInputFocused();
-                                }
-                                _logger.LogDebug("Remote screen click text-input detection: {Focused} for {ConnectionId}", textInputFocused, connectionId);
-                                await SendJsonAsync(
-                                    conn,
-                                    MessageEnvelope<object>.Create("event", ActionTypes.ScreenTextInputFocus, new { focused = textInputFocused }),
-                                    CancellationToken.None);
+                                    try
+                                    {
+                                        // Give the target app time to update focus; some UI Automation providers lag behind the click.
+                                        bool textInputFocused = false;
+                                        for (var attempt = 0; attempt < 4 && !textInputFocused; attempt++)
+                                        {
+                                            await Task.Delay(100);
+                                            if (conn.Socket.State != WebSocketState.Open) return;
+                                            textInputFocused = FocusedTextInputDetector.IsTextInputFocused();
+                                        }
+
+                                        if (conn.Socket.State != WebSocketState.Open) return;
+
+                                        _logger.LogDebug("Remote screen click text-input detection: {Focused} for {ConnectionId}", textInputFocused, connectionId);
+                                        await SendJsonAsync(
+                                            conn,
+                                            MessageEnvelope<object>.Create("event", ActionTypes.ScreenTextInputFocus, new { focused = textInputFocused }),
+                                            CancellationToken.None);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        _logger.LogDebug(ex, "Text-input focus detection aborted for {ConnectionId}", connectionId);
+                                    }
+                                });
                             }
                         }
                     }

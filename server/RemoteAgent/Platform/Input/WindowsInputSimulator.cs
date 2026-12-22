@@ -11,14 +11,16 @@ public class WindowsInputSimulator : IInputSimulator
 
     // Track keys held per connection: connectionId -> (vk -> pressTime)
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<byte, DateTime>> _connectionKeys = new();
-    // Track mouse buttons held per connection: connectionId -> (buttonName -> byte dummy)
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _connectionMouseButtons = new();
+    // Track mouse buttons held per connection: connectionId -> (buttonName -> pressTimeUtc)
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, DateTime>> _connectionMouseButtons = new();
     // Track total active count per key across all connections
     private readonly ConcurrentDictionary<byte, int> _activeKeyRefCounts = new();
     // Track total active count per mouse button across all connections
     private readonly ConcurrentDictionary<string, int> _activeMouseButtonRefCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _mouseStateLock = new();
     private readonly System.Threading.Timer _staleKeyTimer;
     private static readonly TimeSpan MaxKeyHoldDuration = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan MaxMouseHoldDuration = TimeSpan.FromSeconds(15);
 
     private static readonly Dictionary<string, (byte vk, bool extended)> KeyMap = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -150,63 +152,89 @@ public class WindowsInputSimulator : IInputSimulator
     public void MouseDown(string button, string? connectionId = null)
     {
         string normBtn = button?.ToLowerInvariant() ?? "left";
-        if (!string.IsNullOrEmpty(connectionId))
-        {
-            var btnMap = _connectionMouseButtons.GetOrAdd(connectionId, _ => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase));
-            btnMap[normBtn] = 1;
-        }
-        _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 1, (_, c) => c + 1);
+        uint flag = GetMouseDownFlag(normBtn);
 
-        uint flag = normBtn switch
+        lock (_mouseStateLock)
         {
-            "right" => (uint)NativeMethods.MouseEventFlags.RIGHTDOWN,
-            "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEDOWN,
-            _ => (uint)NativeMethods.MouseEventFlags.LEFTDOWN
-        };
-        NativeMethods.mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+            if (!string.IsNullOrEmpty(connectionId))
+            {
+                var btnMap = _connectionMouseButtons.GetOrAdd(
+                    connectionId,
+                    _ => new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase));
+                if (!btnMap.TryAdd(normBtn, DateTime.UtcNow))
+                {
+                    return; // Already held by this connection
+                }
+
+                int refCount = _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 1, (_, c) => c + 1);
+                if (refCount == 1)
+                {
+                    SendMouseInput(flag);
+                }
+                return;
+            }
+
+            _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 1, (_, c) => c + 1);
+            SendMouseInput(flag);
+        }
     }
 
     public void MouseUp(string button, string? connectionId = null)
     {
         string normBtn = button?.ToLowerInvariant() ?? "left";
-        if (!string.IsNullOrEmpty(connectionId) && _connectionMouseButtons.TryGetValue(connectionId, out var btnMap))
-        {
-            btnMap.TryRemove(normBtn, out _);
-        }
-        _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 0, (_, c) => Math.Max(0, c - 1));
+        uint flag = GetMouseUpFlag(normBtn);
 
-        uint flag = normBtn switch
+        lock (_mouseStateLock)
         {
-            "right" => (uint)NativeMethods.MouseEventFlags.RIGHTUP,
-            "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEUP,
-            _ => (uint)NativeMethods.MouseEventFlags.LEFTUP
-        };
-        NativeMethods.mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+            if (!string.IsNullOrEmpty(connectionId))
+            {
+                if (_connectionMouseButtons.TryGetValue(connectionId, out var btnMap) && btnMap.TryRemove(normBtn, out _))
+                {
+                    int remaining = _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 0, (_, c) => Math.Max(0, c - 1));
+                    if (remaining == 0)
+                    {
+                        SendMouseInput(flag);
+                    }
+                }
+                return;
+            }
+
+            _activeMouseButtonRefCounts.AddOrUpdate(normBtn, 0, (_, c) => Math.Max(0, c - 1));
+            SendMouseInput(flag);
+        }
     }
 
     public void MouseClick(string button, bool isDouble = false)
     {
         MouseDown(button);
+        Thread.Sleep(12);
         MouseUp(button);
 
         if (isDouble)
         {
             Thread.Sleep(30);
             MouseDown(button);
+            Thread.Sleep(12);
             MouseUp(button);
         }
     }
 
-    public void MouseScroll(int deltaX, int deltaY)
+    public void MouseScroll(int deltaX, int deltaY, bool precise = false)
     {
         if (deltaY != 0)
         {
-            NativeMethods.mouse_event((uint)NativeMethods.MouseEventFlags.WHEEL, 0, 0, (uint)(deltaY * 120), UIntPtr.Zero);
+            int amountY = precise
+                ? Math.Clamp(deltaY, -1200, 1200)
+                : unchecked(deltaY * 120);
+            SendMouseInput((uint)NativeMethods.MouseEventFlags.WHEEL, unchecked((uint)amountY));
         }
 
         if (deltaX != 0)
         {
-            NativeMethods.mouse_event((uint)NativeMethods.MouseEventFlags.HWHEEL, 0, 0, (uint)(deltaX * 120), UIntPtr.Zero);
+            int amountX = precise
+                ? Math.Clamp(deltaX, -1200, 1200)
+                : unchecked(deltaX * 120);
+            SendMouseInput((uint)NativeMethods.MouseEventFlags.HWHEEL, unchecked((uint)amountX));
         }
     }
 
@@ -343,13 +371,28 @@ public class WindowsInputSimulator : IInputSimulator
         }
 
         // Release mouse buttons held by this connection
-        if (_connectionMouseButtons.TryRemove(connectionId, out var heldButtons))
+        int releasedButtonsCount = 0;
+        lock (_mouseStateLock)
         {
-            foreach (var btn in heldButtons.Keys)
+            if (_connectionMouseButtons.TryRemove(connectionId, out var heldButtons))
             {
-                MouseUp(btn);
+                foreach (var btn in heldButtons.Keys)
+                {
+                    if (heldButtons.TryRemove(btn, out _))
+                    {
+                        int remaining = _activeMouseButtonRefCounts.AddOrUpdate(btn, 0, (_, count) => Math.Max(0, count - 1));
+                        if (remaining == 0)
+                        {
+                            SendMouseInput(GetMouseUpFlag(btn));
+                        }
+                        releasedButtonsCount++;
+                    }
+                }
             }
-            _logger.LogInformation("Released {Count} held mouse buttons for disconnected client {ConnectionId}", heldButtons.Count, connectionId);
+        }
+        if (releasedButtonsCount > 0)
+        {
+            _logger.LogInformation("Released {Count} held mouse buttons for disconnected client {ConnectionId}", releasedButtonsCount, connectionId);
         }
     }
 
@@ -376,10 +419,54 @@ public class WindowsInputSimulator : IInputSimulator
                     }
                 }
             }
+
+            List<(string connId, string btn)>? expiredButtons = null;
+            lock (_mouseStateLock)
+            {
+                List<string>? emptyConnections = null;
+                foreach (var (connId, buttons) in _connectionMouseButtons)
+                {
+                    foreach (var (btn, pressTime) in buttons)
+                    {
+                        if (now - pressTime > MaxMouseHoldDuration && buttons.TryRemove(btn, out _))
+                        {
+                            int remaining = _activeMouseButtonRefCounts.AddOrUpdate(btn, 0, (_, count) => Math.Max(0, count - 1));
+                            if (remaining == 0)
+                            {
+                                SendMouseInput(GetMouseUpFlag(btn));
+                            }
+                            expiredButtons ??= new List<(string, string)>();
+                            expiredButtons.Add((connId, btn));
+                        }
+                    }
+
+                    if (buttons.IsEmpty)
+                    {
+                        emptyConnections ??= new List<string>();
+                        emptyConnections.Add(connId);
+                    }
+                }
+
+                if (emptyConnections != null)
+                {
+                    foreach (var connId in emptyConnections)
+                    {
+                        _connectionMouseButtons.TryRemove(connId, out _);
+                    }
+                }
+            }
+
+            if (expiredButtons != null)
+            {
+                foreach (var (connId, btn) in expiredButtons)
+                {
+                    _logger.LogWarning("Safety timeout: Auto-released stale mouse button '{Button}' for connection {ConnectionId}", btn, connId);
+                }
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error checking stale keys");
+            _logger.LogError(ex, "Error checking stale keys and mouse buttons");
         }
     }
 
@@ -443,40 +530,77 @@ public class WindowsInputSimulator : IInputSimulator
         }
         _activeKeyRefCounts.Clear();
 
-        // 2. Release all tracked mouse buttons across all connections
-        foreach (var (_, heldButtons) in _connectionMouseButtons)
+        // 2. Release all tracked and active ref-counted mouse buttons (once per distinct button)
+        lock (_mouseStateLock)
         {
-            foreach (var btn in heldButtons.Keys)
-            {
-                uint flag = btn switch
-                {
-                    "right" => (uint)NativeMethods.MouseEventFlags.RIGHTUP,
-                    "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEUP,
-                    _ => (uint)NativeMethods.MouseEventFlags.LEFTUP
-                };
-                NativeMethods.mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
-            }
-        }
-        _connectionMouseButtons.Clear();
+            var buttonsToRelease = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Release any remaining active ref-counted mouse buttons
-        foreach (var (btn, count) in _activeMouseButtonRefCounts)
-        {
-            if (count > 0)
+            foreach (var (_, heldButtons) in _connectionMouseButtons)
             {
-                uint flag = btn switch
+                foreach (var btn in heldButtons.Keys)
                 {
-                    "right" => (uint)NativeMethods.MouseEventFlags.RIGHTUP,
-                    "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEUP,
-                    _ => (uint)NativeMethods.MouseEventFlags.LEFTUP
-                };
-                NativeMethods.mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+                    buttonsToRelease.Add(btn);
+                }
+            }
+            _connectionMouseButtons.Clear();
+
+            foreach (var (btn, count) in _activeMouseButtonRefCounts)
+            {
+                if (count > 0)
+                {
+                    buttonsToRelease.Add(btn);
+                }
+            }
+            _activeMouseButtonRefCounts.Clear();
+
+            foreach (var btn in buttonsToRelease)
+            {
+                SendMouseInput(GetMouseUpFlag(btn));
             }
         }
-        _activeMouseButtonRefCounts.Clear();
 
         _logger.LogInformation("All tracked remote held keys and mouse buttons released safely without phantom events.");
     }
+
+    private void SendMouseInput(uint flags, uint mouseData = 0, int dx = 0, int dy = 0)
+    {
+        var input = new NativeMethods.INPUT
+        {
+            type = NativeMethods.INPUT_MOUSE,
+            u = new NativeMethods.InputUnion
+            {
+                mi = new NativeMethods.MOUSEINPUT
+                {
+                    dx = dx,
+                    dy = dy,
+                    mouseData = mouseData,
+                    dwFlags = flags,
+                    time = 0,
+                    dwExtraInfo = UIntPtr.Zero
+                }
+            }
+        };
+        var inserted = NativeMethods.SendInput(1, new[] { input }, InputSize);
+        if (inserted != 1)
+        {
+            _logger.LogWarning("Windows rejected mouse input (flags=0x{Flags:X}, data={Data}). SendInput inserted {Inserted}; last error: {LastError}",
+                flags, mouseData, inserted, Marshal.GetLastWin32Error());
+        }
+    }
+
+    private static uint GetMouseDownFlag(string button) => button.ToLowerInvariant() switch
+    {
+        "right" => (uint)NativeMethods.MouseEventFlags.RIGHTDOWN,
+        "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEDOWN,
+        _ => (uint)NativeMethods.MouseEventFlags.LEFTDOWN
+    };
+
+    private static uint GetMouseUpFlag(string button) => button.ToLowerInvariant() switch
+    {
+        "right" => (uint)NativeMethods.MouseEventFlags.RIGHTUP,
+        "middle" => (uint)NativeMethods.MouseEventFlags.MIDDLEUP,
+        _ => (uint)NativeMethods.MouseEventFlags.LEFTUP
+    };
 
     private static NativeMethods.INPUT CreateKeyInput(byte vk, bool isKeyUp, bool isExtended)
     {

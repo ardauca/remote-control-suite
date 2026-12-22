@@ -47,6 +47,9 @@ public class ConnectionRateLimiter
     // Tier 1: Mouse movement (high frequency, burst 360, refill 360/sec for ProMotion 120Hz displays)
     private readonly TokenBucket _moveBucket = new(capacity: 360, refillPerSecond: 360);
 
+    // Tier 1b: Mouse scroll (high frequency for smooth trackpad/wheel scrolling, burst 120, refill 120/sec)
+    private readonly TokenBucket _scrollBucket = new(capacity: 120, refillPerSecond: 120);
+
     // Tier 2: Clicks and keyboard key down/up (burst 60, refill 40/sec)
     private readonly TokenBucket _inputEventBucket = new(capacity: 60, refillPerSecond: 40);
 
@@ -73,10 +76,19 @@ public class ConnectionRateLimiter
             return true;
         }
 
+        if (action.Equals("mouse.scroll", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_scrollBucket.TryConsume())
+            {
+                reason = "Scroll rate limit exceeded (max 120/s)";
+                return false;
+            }
+            return true;
+        }
+
         if (action.StartsWith("mouse.click", StringComparison.OrdinalIgnoreCase) ||
             action.StartsWith("mouse.down", StringComparison.OrdinalIgnoreCase) ||
             action.StartsWith("mouse.up", StringComparison.OrdinalIgnoreCase) ||
-            action.StartsWith("mouse.scroll", StringComparison.OrdinalIgnoreCase) ||
             action.StartsWith("keyboard.keyDown", StringComparison.OrdinalIgnoreCase) ||
             action.StartsWith("keyboard.keyUp", StringComparison.OrdinalIgnoreCase))
         {
