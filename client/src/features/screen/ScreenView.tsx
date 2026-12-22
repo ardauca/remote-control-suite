@@ -12,8 +12,9 @@ import {
   Maximize2, 
   Wifi, 
   Smartphone, 
-  Sliders, 
   MousePointer,
+  ChevronsUpDown,
+  Move,
   ChevronDown,
   ChevronUp,
   RotateCw,
@@ -28,6 +29,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   const { 
     isStreaming, 
     activePreset, 
+    monitorIndex: activeMonitor,
     telemetry, 
     zoom, 
     startStream, 
@@ -55,20 +57,69 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   const [isRotated90, setIsRotated90] = useState<boolean>(false);
   const [showNormalTelemetry, setShowNormalTelemetry] = useState<boolean>(false);
 
-  // Zoom & Pan state
-  const [isPanMode, setIsPanMode] = useState<boolean>(false);
+  // Interaction Mode: Click (1-tap click, 2-finger scroll), Scroll (1-finger scroll), Zoom (pan & pinch zoom)
+  const [interactionMode, setInteractionMode] = useState<'click' | 'scroll' | 'zoom'>('click');
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  // Pointer & Pinch tracking refs
+  // Pointer, Scroll & Pinch tracking refs
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const lastPanPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastSingleScrollPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastScrollCentroidRef = useRef<{ x: number; y: number } | null>(null);
+  const isClickTwoFingerScrollRef = useRef<boolean>(false);
+  const scrollAccumRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const initialPinchDistRef = useRef<number | null>(null);
   const initialPinchZoomRef = useRef<number>(1.0);
 
-  // Touch gesture state
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  // Touch gesture state (track client coords because e.movementX/Y are always 0 on iOS touch)
+  const touchStartRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    normX: number;
+    normY: number;
+    monitorIndex: number;
+    time: number;
+    moved: boolean;
+  } | null>(null);
   const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  const emitScreenScroll = useCallback((dxRaw: number, dyRaw: number) => {
+    const direction = localStorage.getItem('touchpad_scroll_direction') === 'classic' ? 'classic' : 'natural';
+    const rawSpeed = parseFloat(localStorage.getItem('touchpad_scroll_speed') || '1.2');
+    const speed = Number.isFinite(rawSpeed) ? Math.max(0.5, Math.min(3.0, rawSpeed)) : 1.2;
+
+    const deltaX = isRotated90 ? dyRaw : dxRaw;
+    const deltaY = isRotated90 ? -dxRaw : dyRaw;
+
+    const isNatural = direction === 'natural';
+    const dySign = isNatural ? 1 : -1;
+    const dxSign = isNatural ? -1 : 1;
+
+    scrollAccumRef.current.x += deltaX * 3 * speed * dxSign;
+    scrollAccumRef.current.y += deltaY * 3 * speed * dySign;
+
+    const sendDx = Math.trunc(scrollAccumRef.current.x);
+    const sendDy = Math.trunc(scrollAccumRef.current.y);
+
+    if (sendDx !== 0 || sendDy !== 0) {
+      scrollAccumRef.current.x -= sendDx;
+      scrollAccumRef.current.y -= sendDy;
+      wsClient.send('command', 'mouse.scroll', {
+        dx: Math.max(-1200, Math.min(1200, sendDx)),
+        dy: Math.max(-1200, Math.min(1200, sendDy)),
+        precise: true
+      });
+    }
+  }, [isRotated90]);
 
   const vibrate = (ms = 10) => {
     if ('vibrate' in navigator) navigator.vibrate(ms);
@@ -244,9 +295,36 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
 
     return () => {
       useScreenStore.getState().stopStream();
-      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+      cancelLongPress();
     };
-  }, []);
+  }, [cancelLongPress]);
+
+  // Clean up pending long-press and gesture tracking on blur / visibility loss
+  useEffect(() => {
+    const clearInteractionState = () => {
+      cancelLongPress();
+      touchStartRef.current = null;
+      activePointersRef.current.clear();
+      lastPanPosRef.current = null;
+      lastSingleScrollPosRef.current = null;
+      lastScrollCentroidRef.current = null;
+      isClickTwoFingerScrollRef.current = false;
+      scrollAccumRef.current = { x: 0, y: 0 };
+      initialPinchDistRef.current = null;
+    };
+
+    const handleVis = () => {
+      if (document.hidden) clearInteractionState();
+    };
+
+    window.addEventListener('blur', clearInteractionState);
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.removeEventListener('blur', clearInteractionState);
+      document.removeEventListener('visibilitychange', handleVis);
+      cancelLongPress();
+    };
+  }, [cancelLongPress]);
 
   // 4. Mobile visibility watcher: Avoid immediate pause during iOS gesture / address bar transitions
   useEffect(() => {
@@ -366,8 +444,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (isPanMode) {
-      // Pan & Zoom Mode: Never send clicks to Windows
+    if (interactionMode === 'zoom') {
+      // Zoom & Pan Mode: Never send clicks to Windows
       if (activePointersRef.current.size === 1) {
         lastPanPosRef.current = { x: e.clientX, y: e.clientY };
         try {
@@ -383,16 +461,71 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       return;
     }
 
-    // Click Mode (When Pan is OFF)
+    if (interactionMode === 'scroll') {
+      // Scroll Mode: 1-finger or 2-finger drag scrolls Windows directly, never clicks
+      scrollAccumRef.current = { x: 0, y: 0 };
+      if (activePointersRef.current.size === 1) {
+        lastSingleScrollPosRef.current = { x: e.clientX, y: e.clientY };
+        lastScrollCentroidRef.current = null;
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      } else if (activePointersRef.current.size === 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        lastScrollCentroidRef.current = {
+          x: (pts[0].x + pts[1].x) / 2,
+          y: (pts[0].y + pts[1].y) / 2
+        };
+        lastSingleScrollPosRef.current = null;
+      } else {
+        lastScrollCentroidRef.current = null;
+      }
+      return;
+    }
+
+    // Click Mode
+    if (activePointersRef.current.size >= 2) {
+      // Transition to 2-finger scroll in Click mode: cancel pending click & long-press
+      cancelLongPress();
+      touchStartRef.current = null;
+      isClickTwoFingerScrollRef.current = true;
+      scrollAccumRef.current = { x: 0, y: 0 };
+      if (activePointersRef.current.size === 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        lastScrollCentroidRef.current = {
+          x: (pts[0].x + pts[1].x) / 2,
+          y: (pts[0].y + pts[1].y) / 2
+        };
+      } else {
+        lastScrollCentroidRef.current = null;
+      }
+      return;
+    }
+
     const coords = getNormalizedCoords(e.clientX, e.clientY);
     if (!coords) return;
 
-    touchStartRef.current = { x: coords.normX, y: coords.normY, time: Date.now() };
+    const targetMonitor = activeMonitor;
+    touchStartRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      normX: coords.normX,
+      normY: coords.normY,
+      monitorIndex: targetMonitor,
+      time: Date.now(),
+      moved: false
+    };
 
     // Setup long press for Right Click
+    cancelLongPress();
     longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (!touchStartRef.current || touchStartRef.current.moved) return;
       vibrate(30);
-      sendTouch(coords.normX, coords.normY, 'right', 'right');
+      sendTouch(coords.normX, coords.normY, 'right', 'right', targetMonitor);
       touchStartRef.current = null;
     }, 550);
   };
@@ -402,7 +535,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    if (isPanMode) {
+    if (interactionMode === 'zoom') {
       // Multi-touch: Pinch to Zoom
       if (activePointersRef.current.size === 2) {
         const pts = Array.from(activePointersRef.current.values());
@@ -433,41 +566,116 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       return;
     }
 
-    // Cancel long press if finger moved significantly
-    if (touchStartRef.current && (Math.abs(e.movementX) > 4 || Math.abs(e.movementY) > 4)) {
-      if (longPressTimerRef.current) {
-        window.clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
+    if (interactionMode === 'scroll') {
+      if (activePointersRef.current.size === 2) {
+        const pts = Array.from(activePointersRef.current.values());
+        const cx = (pts[0].x + pts[1].x) / 2;
+        const cy = (pts[0].y + pts[1].y) / 2;
+        if (!lastScrollCentroidRef.current) {
+          lastScrollCentroidRef.current = { x: cx, y: cy };
+          return;
+        }
+        const dxRaw = cx - lastScrollCentroidRef.current.x;
+        const dyRaw = cy - lastScrollCentroidRef.current.y;
+        lastScrollCentroidRef.current = { x: cx, y: cy };
+        emitScreenScroll(dxRaw, dyRaw);
+        return;
       }
-    }
-  };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    activePointersRef.current.delete(e.pointerId);
-
-    if (isPanMode) {
-      if (activePointersRef.current.size === 0) {
-        lastPanPosRef.current = null;
-        initialPinchDistRef.current = null;
-      } else if (activePointersRef.current.size === 1) {
-        const remaining = Array.from(activePointersRef.current.values())[0];
-        lastPanPosRef.current = { x: remaining.x, y: remaining.y };
-        initialPinchDistRef.current = null;
-      }
-      try {
-        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
+      if (activePointersRef.current.size === 1 && lastSingleScrollPosRef.current) {
+        const dxRaw = e.clientX - lastSingleScrollPosRef.current.x;
+        const dyRaw = e.clientY - lastSingleScrollPosRef.current.y;
+        lastSingleScrollPosRef.current = { x: e.clientX, y: e.clientY };
+        emitScreenScroll(dxRaw, dyRaw);
       }
       return;
     }
 
-    if (longPressTimerRef.current) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+    // Click Mode: 2-finger drag scrolls Windows directly
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const cx = (pts[0].x + pts[1].x) / 2;
+      const cy = (pts[0].y + pts[1].y) / 2;
+      if (!lastScrollCentroidRef.current) {
+        lastScrollCentroidRef.current = { x: cx, y: cy };
+        return;
+      }
+      const dxRaw = cx - lastScrollCentroidRef.current.x;
+      const dyRaw = cy - lastScrollCentroidRef.current.y;
+      lastScrollCentroidRef.current = { x: cx, y: cy };
+      emitScreenScroll(dxRaw, dyRaw);
+      return;
     }
 
-    if (!touchStartRef.current) return;
+    // Click Mode (1 finger): cancel long press AND suppress accidental click if moved > 10px
+    if (touchStartRef.current && touchStartRef.current.pointerId === e.pointerId) {
+      const dist = Math.hypot(
+        e.clientX - touchStartRef.current.startClientX,
+        e.clientY - touchStartRef.current.startClientY
+      );
+      if (dist > 10) {
+        touchStartRef.current.moved = true;
+        cancelLongPress();
+      }
+    }
+  };
+
+  const cleanupAfterPointerRemoved = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      lastScrollCentroidRef.current = null;
+      scrollAccumRef.current = { x: 0, y: 0 };
+      initialPinchDistRef.current = null;
+    }
+
+    if (activePointersRef.current.size === 0) {
+      lastPanPosRef.current = null;
+      lastSingleScrollPosRef.current = null;
+      isClickTwoFingerScrollRef.current = false;
+    } else if (activePointersRef.current.size === 1) {
+      const remaining = Array.from(activePointersRef.current.values())[0];
+      if (interactionMode === 'zoom') {
+        lastPanPosRef.current = { x: remaining.x, y: remaining.y };
+      } else if (interactionMode === 'scroll') {
+        lastSingleScrollPosRef.current = { x: remaining.x, y: remaining.y };
+      }
+    }
+
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelLongPress();
+    touchStartRef.current = null;
+    cleanupAfterPointerRemoved(e);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wasClickTwoFingerScroll = isClickTwoFingerScrollRef.current;
+    cleanupAfterPointerRemoved(e);
+
+    if (interactionMode !== 'click') {
+      return;
+    }
+
+    cancelLongPress();
+
+    const start = touchStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    touchStartRef.current = null;
+
+    if (wasClickTwoFingerScroll || start.moved) {
+      return;
+    }
+
+    const totalDist = Math.hypot(e.clientX - start.startClientX, e.clientY - start.startClientY);
+    if (totalDist > 10) {
+      return;
+    }
 
     const coords = getNormalizedCoords(e.clientX, e.clientY);
     if (!coords) return;
@@ -482,20 +690,18 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       Math.abs(normY - lastTapRef.current.y) < 0.05
     ) {
       vibrate(15);
-      sendTouch(normX, normY, 'double', 'left');
+      sendTouch(normX, normY, 'double', 'left', start.monitorIndex);
       lastTapRef.current = null;
     } else {
       // Single Click
       vibrate(10);
-      sendTouch(normX, normY, 'click', 'left');
+      sendTouch(normX, normY, 'click', 'left', start.monitorIndex);
       lastTapRef.current = { x: normX, y: normY, time: now };
     }
-
-    touchStartRef.current = null;
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (isPanMode || e.ctrlKey) {
+    if (interactionMode === 'zoom' || e.ctrlKey) {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 0.25 : -0.25;
       handleZoomChange(delta);
@@ -526,6 +732,55 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
     { id: 'snapshot', label: 'Snapshot', sub: '0 MB • Static', icon: Camera }
   ];
 
+  const modeHint = interactionMode === 'scroll'
+    ? '1-finger drag to scroll PC'
+    : interactionMode === 'zoom'
+    ? 'Drag to pan • Pinch to zoom'
+    : 'Tap to click • 2-finger scroll';
+
+  const renderModeToggle = (compact = false) => {
+    const modes: Array<{ id: 'click' | 'scroll' | 'zoom'; label: string; icon: React.FC<{ className?: string }> }> = [
+      { id: 'click', label: 'Click', icon: MousePointer },
+      { id: 'scroll', label: 'Scroll', icon: ChevronsUpDown },
+      { id: 'zoom', label: 'Zoom', icon: Move }
+    ];
+
+    return (
+      <div
+        role="group"
+        aria-label="Screen interaction mode"
+        className={`grid grid-cols-3 gap-1 bg-dark-900/95 p-1 rounded-xl border border-slate-700/80 ${compact ? 'w-full sm:w-auto min-w-[210px]' : 'w-full'}`}
+      >
+        {modes.map((m) => {
+          const Icon = m.icon;
+          const active = interactionMode === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                vibrate(8);
+                cancelLongPress();
+                touchStartRef.current = null;
+                setInteractionMode(m.id);
+              }}
+              className={`${compact ? 'h-9 px-2.5' : 'h-10 px-3'} rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 select-none ${
+                active
+                  ? 'bg-brand-500 text-white shadow-md shadow-brand-500/30 border border-brand-400/60'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-dark-800/70 border border-transparent'
+              }`}
+              aria-pressed={active}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{m.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   // Helper for rendering the interactive canvas and vector cursor
   const renderInteractiveCanvas = () => (
     <div
@@ -533,7 +788,8 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onContextMenu={(e) => e.preventDefault()}
       onWheel={handleWheel}
       style={{
         width: `${boxDims.width}px`,
@@ -542,7 +798,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
         transformOrigin: 'center center'
       }}
       className={`relative shrink-0 select-none touch-none overflow-hidden transition-transform duration-200 ${
-        isPanMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+        interactionMode === 'zoom'
+          ? 'cursor-grab active:cursor-grabbing'
+          : interactionMode === 'scroll'
+          ? 'cursor-ns-resize'
+          : 'cursor-crosshair'
       }`}
     >
       {/* Zoom / Pan transformation container */}
@@ -621,102 +881,94 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             style={{
-              bottom: 'calc(env(safe-area-inset-bottom, 0px) + 16px)',
+              bottom: 'calc(env(safe-area-inset-bottom, 0px) + 14px)',
             }}
-            className="absolute z-40 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-dark-900/90 border border-slate-700/80 backdrop-blur-2xl p-2 rounded-2xl shadow-2xl transition-all max-w-[95vw] select-none"
+            className="absolute z-40 left-1/2 -translate-x-1/2 flex flex-col sm:flex-row items-center gap-2 bg-dark-900/90 border border-slate-700/80 backdrop-blur-2xl p-2 rounded-2xl shadow-2xl transition-all max-w-[96vw] select-none"
           >
-            {/* Primary Action: Direct Exit Fullscreen (Large, High Contrast, 1-Tap) */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                vibrate(15);
-                toggleFullscreen();
-              }}
-              className="h-12 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-rose-950/60 border border-rose-400/40 active:scale-95 transition-all select-none"
-              title="Exit Fullscreen"
-              aria-label="Exit Fullscreen"
-            >
-              <X className="w-5 h-5 text-white" />
-              <span className="font-bold tracking-wide">Exit</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Primary Action: Direct Exit Fullscreen (Large, High Contrast, 1-Tap) */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  vibrate(15);
+                  toggleFullscreen();
+                }}
+                className="h-11 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-rose-950/60 border border-rose-400/40 active:scale-95 transition-all select-none"
+                title="Exit Fullscreen"
+                aria-label="Exit Fullscreen"
+              >
+                <X className="w-4 h-4 text-white" />
+                <span className="font-bold tracking-wide">Exit</span>
+              </button>
 
-            {/* Direct 90° Rotation Toggle */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                vibrate(15);
-                setIsRotated90((r) => !r);
-              }}
-              className={`h-12 px-3.5 rounded-xl border flex items-center gap-1.5 font-bold text-xs active:scale-95 transition-all shadow-md select-none ${
-                isRotated90
-                  ? 'bg-brand-600 text-white border-brand-400 shadow-brand-500/30'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-              }`}
-              title={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
-              aria-label={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
-            >
-              <RotateCw className={`w-4 h-4 ${isRotated90 ? 'text-white' : 'text-amber-400'}`} />
-              <span>90°</span>
-            </button>
+              {/* Direct 90° Rotation Toggle */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  vibrate(15);
+                  setIsRotated90((r) => !r);
+                }}
+                className={`h-11 px-3 rounded-xl border flex items-center gap-1.5 font-bold text-xs active:scale-95 transition-all shadow-md select-none ${
+                  isRotated90
+                    ? 'bg-brand-600 text-white border-brand-400 shadow-brand-500/30'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                title={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
+                aria-label={isRotated90 ? 'Portrait Mode' : '90° Landscape Mode'}
+              >
+                <RotateCw className={`w-4 h-4 ${isRotated90 ? 'text-white' : 'text-amber-400'}`} />
+                <span>90°</span>
+              </button>
 
-            {/* Zoom Stepper */}
-            <div className="flex items-center bg-slate-800/90 rounded-xl border border-slate-700 h-12 px-1">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleZoomChange(-0.5);
-                }}
-                disabled={zoom <= 1}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
-                title="Zoom Out"
-                aria-label="Zoom Out"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  vibrate(10);
-                  setZoom(1.0);
-                  setPan({ x: 0, y: 0 });
-                }}
-                className="px-2 text-xs font-mono font-bold text-cyan-400 active:scale-95"
-                title="Reset Zoom"
-                aria-label="Reset Zoom"
-              >
-                {zoom.toFixed(1)}x
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleZoomChange(0.5);
-                }}
-                disabled={zoom >= 3}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
-                title="Zoom In"
-                aria-label="Zoom In"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
+              {/* Zoom Stepper */}
+              <div className="flex items-center bg-slate-800/90 rounded-xl border border-slate-700 h-11 px-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleZoomChange(-0.5);
+                  }}
+                  disabled={zoom <= 1}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
+                  title="Zoom Out"
+                  aria-label="Zoom Out"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    vibrate(10);
+                    setZoom(1.0);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  className="px-1.5 text-xs font-mono font-bold text-cyan-400 active:scale-95"
+                  title="Reset Zoom"
+                  aria-label="Reset Zoom"
+                >
+                  {zoom.toFixed(1)}x
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleZoomChange(0.5);
+                  }}
+                  disabled={zoom >= 3}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-300 disabled:opacity-30 active:scale-95"
+                  title="Zoom In"
+                  aria-label="Zoom In"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {/* Pan Toggle */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                vibrate(10);
-                setIsPanMode(!isPanMode);
-              }}
-              className={`h-12 px-3.5 rounded-xl border font-bold text-xs transition-all active:scale-95 select-none ${
-                isPanMode 
-                  ? 'bg-brand-500 text-white border-brand-400 shadow-md shadow-brand-500/30 ring-2 ring-brand-400/40' 
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-              }`}
-              title={isPanMode ? 'Pan Mode Active (Drag to reposition)' : 'Click Mode (Tap to click Windows)'}
-              aria-label={isPanMode ? 'Pan Mode Active' : 'Click Mode'}
-            >
-              {isPanMode ? 'Pan (ON)' : 'Pan'}
-            </button>
+            {/* 3-Way One-Handed Mode Toggle: Click / Scroll / Zoom */}
+            {renderModeToggle(true)}
           </div>
         </div>
       ) : (
@@ -741,7 +993,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {desktopDims.width}×{desktopDims.height} • Tap screen to click
+                {desktopDims.width}×{desktopDims.height} • {modeHint}
               </p>
             </div>
 
@@ -830,65 +1082,55 @@ export const ScreenView: React.FC<ScreenViewProps> = ({ onTextInputFocus }) => {
             )}
           </div>
 
-          {/* Compact Zoom & Pan Bar */}
-          <div className="shrink-0 bg-dark-800/80 rounded-2xl p-2 border border-slate-800 flex items-center justify-between shadow-md">
-            <div className="flex items-center gap-2 pl-2">
-              <span className="text-[11px] font-semibold text-slate-400">Scale:</span>
-              <span className="px-2 py-0.5 rounded-md bg-dark-900 border border-slate-700 text-xs font-mono font-bold text-cyan-400">
-                {zoom.toFixed(1)}x
-              </span>
-            </div>
+          {/* One-Handed Mode Dock & Zoom Bar */}
+          <div className="shrink-0 bg-dark-800/80 rounded-2xl p-2.5 border border-slate-800 space-y-2 shadow-md">
+            {renderModeToggle(false)}
 
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => handleZoomChange(-0.5)}
-                disabled={zoom <= 1}
-                className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
-                title="Zoom Out"
-                aria-label="Zoom Out"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 pl-1">
+                <span className="text-[11px] font-semibold text-slate-400">Scale:</span>
+                <span className="px-2 py-0.5 rounded-md bg-dark-900 border border-slate-700 text-xs font-mono font-bold text-cyan-400">
+                  {zoom.toFixed(1)}x
+                </span>
+              </div>
 
-              <button
-                onClick={() => {
-                  vibrate(10);
-                  setZoom(1.0);
-                  setPan({ x: 0, y: 0 });
-                }}
-                className="px-2.5 h-8 rounded-lg bg-dark-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-300 hover:text-cyan-400 active:scale-95 transition-all"
-                title="Reset Zoom"
-                aria-label="Reset Zoom"
-              >
-                1.0x
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleZoomChange(-0.5)}
+                  disabled={zoom <= 1}
+                  className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
+                  title="Zoom Out"
+                  aria-label="Zoom Out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
 
-              <button
-                onClick={() => handleZoomChange(0.5)}
-                disabled={zoom >= 3}
-                className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
-                title="Zoom In"
-                aria-label="Zoom In"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    vibrate(10);
+                    setZoom(1.0);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  className="px-2.5 h-8 rounded-lg bg-dark-900 border border-slate-700 text-[11px] font-mono font-bold text-slate-300 hover:text-cyan-400 active:scale-95 transition-all"
+                  title="Reset Zoom"
+                  aria-label="Reset Zoom"
+                >
+                  1.0x
+                </button>
 
-              <button
-                onClick={() => {
-                  vibrate(5);
-                  setIsPanMode(!isPanMode);
-                }}
-                className={`h-8 px-2.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 active:scale-95 select-none ${
-                  isPanMode 
-                    ? 'bg-brand-500 text-white border-brand-400 shadow-md shadow-brand-500/25' 
-                    : 'bg-dark-900 text-slate-400 border-slate-700 hover:text-white'
-                }`}
-                title={isPanMode ? 'Pan Mode Active (Drag to reposition)' : 'Click Mode (Tap to click Windows)'}
-                aria-label={isPanMode ? 'Pan Mode Active' : 'Click Mode'}
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                <span>{isPanMode ? 'Pan (ON)' : 'Pan'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomChange(0.5)}
+                  disabled={zoom >= 3}
+                  className="w-8 h-8 rounded-lg bg-dark-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30 active:scale-95 transition-all"
+                  title="Zoom In"
+                  aria-label="Zoom In"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
 
