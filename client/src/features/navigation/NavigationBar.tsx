@@ -1,5 +1,5 @@
 import React from 'react';
-import { Keyboard, Menu, Monitor, MousePointer, PlaySquare } from 'lucide-react';
+import { Keyboard, LayoutGrid, Monitor, MousePointer, Wrench } from 'lucide-react';
 import { useTranslation } from '../../i18n/useTranslation';
 
 export type TabType = 'remote' | 'keyboard' | 'screen' | 'media' | 'more';
@@ -14,10 +14,10 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabCh
 
   const tabs = [
     { id: 'remote' as TabType, label: t('nav.touchpad'), icon: MousePointer },
-    { id: 'keyboard' as TabType, label: t('nav.keyboard'), icon: Keyboard },
     { id: 'screen' as TabType, label: t('nav.screen'), icon: Monitor },
-    { id: 'media' as TabType, label: t('nav.media'), icon: PlaySquare },
-    { id: 'more' as TabType, label: t('nav.more'), icon: Menu },
+    { id: 'keyboard' as TabType, label: t('nav.keyboard'), icon: Keyboard },
+    { id: 'media' as TabType, label: t('nav.media'), icon: LayoutGrid },
+    { id: 'more' as TabType, label: t('nav.more'), icon: Wrench },
   ];
 
   const handleSelectTab = (id: TabType) => {
@@ -41,14 +41,14 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ activeTab, onTabCh
               aria-label={tab.label}
               aria-current={isActive ? 'page' : undefined}
               aria-pressed={isActive}
-              className={`flex flex-col items-center justify-center w-16 py-1 px-1 rounded-2xl transition-all duration-150 active:scale-95 ${
+              className={`flex flex-col items-center justify-center min-w-0 flex-1 py-1 px-0.5 rounded-2xl transition-all duration-150 active:scale-95 ${
                 isActive
                   ? 'text-brand-400 font-semibold bg-brand-500/15 shadow-sm shadow-brand-500/10 border border-brand-500/25'
                   : 'text-slate-400 hover:text-slate-200 font-normal hover:bg-slate-800/40'
               }`}
             >
               <Icon className={`w-5 h-5 mb-0.5 transition-transform ${isActive ? 'scale-110 text-brand-400' : ''}`} />
-              <span className="text-[10px] tracking-tight truncate max-w-full">{tab.label}</span>
+              <span className="text-[9px] tracking-tight truncate max-w-full">{tab.label}</span>
             </button>
           );
         })}

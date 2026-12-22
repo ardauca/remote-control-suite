@@ -6,6 +6,11 @@ import {
   MediaNowPlayingPayload, 
   PowerStatusPayload, 
   ScreenTelemetryPayload,
+  ClipboardStatePayload,
+  DeckStatePayload,
+  DeckExecutedPayload,
+  WindowsStatePayload,
+  SystemTelemetryStatePayload,
   AuthResultPayload,
   ErrorPayload
 } from './protocolTypes';
@@ -13,6 +18,9 @@ import { useConnectionStore } from '../stores/connectionStore';
 import { useMediaStore } from '../stores/mediaStore';
 import { usePowerStore } from '../stores/powerStore';
 import { useScreenStore } from '../stores/screenStore';
+import { useClipboardStore } from '../stores/clipboardStore';
+import { useDeckStore } from '../stores/deckStore';
+import { useToolsStore } from '../stores/toolsStore';
 
 type MessageHandler = (envelope: MessageEnvelope) => void;
 
@@ -296,6 +304,21 @@ class WebSocketClient {
       } else if (envelope.action === 'screen.telemetry') {
         const telemetry = envelope.payload as ScreenTelemetryPayload;
         useScreenStore.getState().setTelemetry(telemetry);
+      } else if (envelope.action === 'clipboard.state' || envelope.action === 'clipboard.changed') {
+        const payload = envelope.payload as ClipboardStatePayload;
+        useClipboardStore.getState().setClipboardState(payload);
+      } else if (envelope.action === 'deck.state') {
+        const payload = envelope.payload as DeckStatePayload;
+        useDeckStore.getState().setItems(payload?.items ?? []);
+      } else if (envelope.action === 'deck.executed') {
+        const payload = envelope.payload as DeckExecutedPayload;
+        useDeckStore.getState().setLastExecution(payload);
+      } else if (envelope.action === 'windows.state') {
+        const payload = envelope.payload as WindowsStatePayload;
+        useToolsStore.getState().setWindows(payload?.windows ?? []);
+      } else if (envelope.action === 'telemetry.state') {
+        const payload = envelope.payload as SystemTelemetryStatePayload;
+        useToolsStore.getState().setTelemetry(payload);
       }
 
       // Notify registered custom action listeners
