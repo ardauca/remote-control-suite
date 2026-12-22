@@ -14,6 +14,7 @@ using RemoteAgent.Platform.Deck;
 using RemoteAgent.Platform.Input;
 using RemoteAgent.Platform.Media;
 using RemoteAgent.Platform.Telemetry;
+using RemoteAgent.Platform.WebRtc;
 using RemoteAgent.Platform.Windows;
 using RemoteAgent.Security;
 
@@ -34,6 +35,8 @@ public class AgentWebSocketManager
     private readonly DeckConfigManager _deckConfigManager;
     private readonly WindowManager _windowManager;
     private readonly SystemTelemetryService _telemetryService;
+    private readonly AudioStreamService _audioStreamService;
+    private readonly WebRtcSessionManager _webRtcManager;
 
     private readonly ConcurrentDictionary<string, ActiveConnection> _connections = new();
     private readonly ConcurrentDictionary<string, ClientSessionInfo> _sessions = new();
@@ -77,7 +80,9 @@ public class AgentWebSocketManager
         WindowsClipboardManager clipboardManager,
         DeckConfigManager deckConfigManager,
         WindowManager windowManager,
-        SystemTelemetryService telemetryService)
+        SystemTelemetryService telemetryService,
+        AudioStreamService audioStreamService,
+        WebRtcSessionManager webRtcManager)
     {
         _logger = logger;
         _options = options.Value;
@@ -92,6 +97,8 @@ public class AgentWebSocketManager
         _deckConfigManager = deckConfigManager;
         _windowManager = windowManager;
         _telemetryService = telemetryService;
+        _audioStreamService = audioStreamService;
+        _webRtcManager = webRtcManager;
 
         // Broadcast real-time volume state changes to authenticated clients only
         _audioManager.VolumeChanged += state =>
@@ -135,6 +142,16 @@ public class AgentWebSocketManager
         {
             var envelope = MessageEnvelope<ClipboardStatePayload>.Create("event", ActionTypes.ClipboardChanged, state);
             _ = BroadcastToAuthenticatedAsync(envelope, SecurityCapabilities.ClipboardSync);
+        };
+
+        // Forward WebRTC ICE candidates to the owning connection
+        _webRtcManager.IceCandidateReady += (connId, candidate) =>
+        {
+            if (_connections.TryGetValue(connId, out var conn) && conn.Socket.State == WebSocketState.Open)
+            {
+                var envelope = MessageEnvelope<WebRtcIceCandidatePayload>.Create("event", ActionTypes.WebRtcIce, candidate);
+                _ = SendJsonAsync(conn, envelope, CancellationToken.None);
+            }
         };
 
         // Push telemetry snapshots only to subscribed authenticated clients
@@ -286,6 +303,8 @@ public class AgentWebSocketManager
             _sessions.TryRemove(connectionId, out _);
             _lastMouseAckAt.TryRemove(connectionId, out _);
             _screenCoordinator.StopStream(connectionId);
+            _webRtcManager.StopSession(connectionId);
+            _audioStreamService.StopAllForConnection(connectionId);
             _inputSimulator.ReleaseConnectionKeys(connectionId);
             if (_connections.IsEmpty)
             {
@@ -1177,6 +1196,79 @@ public class AgentWebSocketManager
                     {
                         await SendErrorAsync(conn, "BAD_REQUEST", "Missing numeric 'level' in display.setBrightness payload", action);
                     }
+                    break;
+
+                // --- WEBRTC & LIVE AUDIO ---
+                case ActionTypes.WebRtcCapabilities:
+                    await SendJsonAsync(
+                        conn,
+                        MessageEnvelope<WebRtcCapabilitiesPayload>.Create("response", ActionTypes.WebRtcCapabilities, _webRtcManager.GetCapabilities()),
+                        CancellationToken.None);
+                    break;
+
+                case ActionTypes.WebRtcOffer:
+                    if (root.TryGetProperty("payload", out var offerPayload) &&
+                        offerPayload.TryGetProperty("sdp", out var sdpProp) &&
+                        sdpProp.ValueKind == JsonValueKind.String)
+                    {
+                        string sdp = sdpProp.GetString() ?? string.Empty;
+                        bool enableAudioOut = !offerPayload.TryGetProperty("enableAudioOut", out var aoProp) ||
+                                              aoProp.ValueKind != JsonValueKind.False;
+                        bool enableMicIn = offerPayload.TryGetProperty("enableMicIn", out var miProp) &&
+                                           miProp.ValueKind == JsonValueKind.True;
+                        int offerMonIdx = offerPayload.TryGetProperty("monitorIndex", out var omProp) &&
+                                          omProp.ValueKind == JsonValueKind.Number
+                            ? omProp.GetInt32()
+                            : 0;
+
+                        var answer = await _webRtcManager.HandleOfferAsync(
+                            connectionId, sdp, enableAudioOut, enableMicIn, offerMonIdx, connCloseToken);
+                        if (answer != null)
+                        {
+                            await SendJsonAsync(
+                                conn,
+                                MessageEnvelope<WebRtcSdpPayload>.Create("response", ActionTypes.WebRtcAnswer, answer),
+                                CancellationToken.None);
+                        }
+                        else
+                        {
+                            await SendErrorAsync(conn, "WEBRTC_FAILED", "Failed to create WebRTC answer", action);
+                        }
+                    }
+                    else
+                    {
+                        await SendErrorAsync(conn, "BAD_REQUEST", "Missing string 'sdp' in webrtc.offer payload", action);
+                    }
+                    break;
+
+                case ActionTypes.WebRtcIce:
+                    if (root.TryGetProperty("payload", out var icePayload) &&
+                        icePayload.TryGetProperty("candidate", out var candProp) &&
+                        candProp.ValueKind == JsonValueKind.String)
+                    {
+                        string candidate = candProp.GetString() ?? string.Empty;
+                        string? sdpMid = icePayload.TryGetProperty("sdpMid", out var midProp) && midProp.ValueKind == JsonValueKind.String
+                            ? midProp.GetString()
+                            : null;
+                        int? sdpMLineIndex = icePayload.TryGetProperty("sdpMLineIndex", out var mliProp) && mliProp.ValueKind == JsonValueKind.Number
+                            ? mliProp.GetInt32()
+                            : null;
+                        _webRtcManager.AddIceCandidate(connectionId, candidate, sdpMid, sdpMLineIndex);
+                    }
+                    break;
+
+                case ActionTypes.WebRtcStop:
+                    _webRtcManager.StopSession(connectionId);
+                    break;
+
+                case ActionTypes.AudioStart:
+                    _audioStreamService.StartWsAudioStream(
+                        connectionId,
+                        (packet, ct) => conn.SendAsync(new ArraySegment<byte>(packet), WebSocketMessageType.Binary, true, ct));
+                    break;
+
+                case ActionTypes.AudioStop:
+                    _audioStreamService.StopWsAudioStream(connectionId);
                     break;
 
                 default:

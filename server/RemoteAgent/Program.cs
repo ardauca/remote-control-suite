@@ -68,6 +68,8 @@ public static class Program
         builder.Services.AddSingleton<Platform.Deck.DeckConfigManager>();
         builder.Services.AddSingleton<Platform.Windows.WindowManager>();
         builder.Services.AddSingleton<Platform.Telemetry.SystemTelemetryService>();
+        builder.Services.AddSingleton<Platform.Audio.AudioStreamService>();
+        builder.Services.AddSingleton<Platform.WebRtc.WebRtcSessionManager>();
         builder.Services.AddSingleton<Security.PairingManager>();
         builder.Services.AddSingleton<AgentWebSocketManager>();
         builder.Services.Configure<FormOptions>(o =>
