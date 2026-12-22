@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 
 namespace RemoteAgent.Platform.Screen;
@@ -12,28 +11,7 @@ public class GdiScreenCaptureEngine : IScreenCaptureEngine
     private readonly ILogger<GdiScreenCaptureEngine> _logger;
     private static readonly ImageCodecInfo? JpegEncoder = GetEncoder(ImageFormat.Jpeg);
 
-    #region Win32 Native Cursor Detection
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int x;
-        public int y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CURSORINFO
-    {
-        public int cbSize;
-        public int flags;
-        public IntPtr hCursor;
-        public POINT ptScreenPos;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool GetCursorInfo(out CURSORINFO pci);
-
-    private const int CURSOR_SHOWING = 0x00000001;
-    #endregion
+    public string EngineName => "GDI";
 
     public GdiScreenCaptureEngine(ILogger<GdiScreenCaptureEngine> logger)
     {
@@ -90,21 +68,12 @@ public class GdiScreenCaptureEngine : IScreenCaptureEngine
                 g.CopyFromScreen(targetScreen.Bounds.Location, Point.Empty, targetScreen.Bounds.Size, CopyPixelOperation.SourceCopy);
             }
 
-            // 2. Query Real-Time Cursor Position & Visibility (Metadata overlay)
-            ushort normCursorX = 0;
-            ushort normCursorY = 0;
-            bool cursorVisible = false;
-
-            var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
-            if (GetCursorInfo(out ci))
-            {
-                cursorVisible = (ci.flags & CURSOR_SHOWING) != 0;
-                int relX = ci.ptScreenPos.x - targetScreen.Bounds.X;
-                int relY = ci.ptScreenPos.y - targetScreen.Bounds.Y;
-
-                normCursorX = (ushort)Math.Clamp((relX * 65535.0) / nativeWidth, 0, 65535);
-                normCursorY = (ushort)Math.Clamp((relY * 65535.0) / nativeHeight, 0, 65535);
-            }
+            // 2. Query Real-Time Cursor Position, Visibility & Shape (Metadata overlay)
+            var (normCursorX, normCursorY, cursorVisible, cursorShape) = CursorShapeHelper.GetCursorState(
+                targetScreen.Bounds.X,
+                targetScreen.Bounds.Y,
+                nativeWidth,
+                nativeHeight);
 
             // 3. Optional Scaling (e.g. 720p or 540p for mobile data saving)
             Bitmap bitmapToEncode = rawBmp;
@@ -165,6 +134,8 @@ public class GdiScreenCaptureEngine : IScreenCaptureEngine
                 NormalizedCursorX = normCursorX,
                 NormalizedCursorY = normCursorY,
                 CursorVisible = cursorVisible,
+                CursorShape = cursorShape,
+                Unchanged = false,
                 CaptureDurationMs = captureDuration,
                 EncodeDurationMs = encodeDuration,
                 TimestampUtc = DateTime.UtcNow

@@ -30,6 +30,8 @@ public class CapturedFrame : IDisposable
     public ushort NormalizedCursorX { get; set; } // 0 - 65535 (mapped to 0.0 - 1.0)
     public ushort NormalizedCursorY { get; set; } // 0 - 65535
     public bool CursorVisible { get; set; }
+    public byte CursorShape { get; set; } // 0=arrow,1=ibeam,2=hand,3=wait,4=resizeNS,5=resizeEW,6=crosshair
+    public bool Unchanged { get; set; }
     public long CaptureDurationMs { get; set; }
     public long EncodeDurationMs { get; set; }
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
@@ -42,6 +44,7 @@ public class CapturedFrame : IDisposable
 
 public interface IScreenCaptureEngine : IDisposable
 {
+    string EngineName { get; }
     List<ScreenMonitorInfo> GetMonitors();
     CapturedFrame? CaptureFrame(int monitorIndex, float scale, int jpegQuality, uint sequenceNumber);
 }

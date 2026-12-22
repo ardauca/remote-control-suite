@@ -11,6 +11,7 @@ namespace RemoteAgent.Platform.Screen;
 /// Byte 3: Flags:
 ///         Bit 0: Cursor Visible (1 = visible, 0 = hidden)
 ///         Bit 1: Is Keyframe (1 = keyframe, 0 = delta)
+///         Bits 2-5: Cursor Shape (0=arrow, 1=ibeam, 2=hand, 3=wait, 4=resizeNS, 5=resizeEW, 6=crosshair)
 ///         Bit 7: Has Extension Header (Reserved for future 8-byte metadata)
 /// Bytes 4-7: Sequence Number (uint32, Big-Endian)
 /// Bytes 8-9: Desktop Native Width (uint16, Big-Endian)
@@ -40,6 +41,7 @@ public static class BinaryFrameHeader
         byte flags = 0;
         if (frame.CursorVisible) flags |= 0x01;
         flags |= 0x02; // Always keyframe for JPEG
+        flags |= (byte)((frame.CursorShape & 0x0F) << 2);
         span[3] = flags;
 
         // 4..7: Sequence Number (Big-Endian)

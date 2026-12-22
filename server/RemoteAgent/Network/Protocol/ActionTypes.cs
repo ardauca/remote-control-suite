@@ -82,4 +82,13 @@ public static class ActionTypes
     public const string TelemetryRequest = "telemetry.request";
     public const string TelemetryState = "telemetry.state";
     public const string DisplaySetBrightness = "display.setBrightness";
+
+    // WebRTC & Audio Streaming (Phase 9)
+    public const string WebRtcCapabilities = "webrtc.capabilities";
+    public const string WebRtcOffer = "webrtc.offer";
+    public const string WebRtcAnswer = "webrtc.answer";
+    public const string WebRtcIce = "webrtc.ice";
+    public const string WebRtcStop = "webrtc.stop";
+    public const string AudioStart = "audio.start";
+    public const string AudioStop = "audio.stop";
 }
