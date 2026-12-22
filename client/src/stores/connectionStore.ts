@@ -38,6 +38,7 @@ interface ConnectionState {
 
   // Authentication & Pairing State
   authToken: string;
+  isAuthenticating: boolean;
   isAuthenticated: boolean;
   deviceId: string | null;
   deviceName: string | null;
@@ -65,6 +66,7 @@ interface ConnectionState {
   clearLogs: () => void;
 
   setAuthToken: (token: string | null) => void;
+  setAuthenticating: (isAuthenticating: boolean) => void;
   setAuthenticated: (isAuth: boolean, caps?: string[], deviceId?: string, deviceName?: string) => void;
   setAuthError: (err: string | null) => void;
   clearAuth: () => void;
@@ -218,6 +220,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   logs: [],
 
   authToken: localStorage.getItem('remote_suite_auth_token') || '',
+  isAuthenticating: false,
   isAuthenticated: false,
   deviceId: null,
   deviceName: null,
@@ -383,12 +386,15 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       set({ authToken: token });
     } else {
       localStorage.removeItem('remote_suite_auth_token');
-      set({ authToken: '', isAuthenticated: false, deviceId: null, capabilities: [] });
+      set({ authToken: '', isAuthenticating: false, isAuthenticated: false, deviceId: null, capabilities: [] });
     }
   },
 
+  setAuthenticating: (isAuthenticating) => set({ isAuthenticating }),
+
   setAuthenticated: (isAuth, caps, deviceId, deviceName) => {
     set((state) => ({
+      isAuthenticating: false,
       isAuthenticated: isAuth,
       capabilities: caps || [],
       deviceId: deviceId || null,
@@ -403,6 +409,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     localStorage.removeItem('remote_suite_auth_token');
     set({
       authToken: '',
+      isAuthenticating: false,
       isAuthenticated: false,
       deviceId: null,
       deviceName: null,

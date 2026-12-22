@@ -48,6 +48,7 @@ class WebSocketClient {
   private socket: WebSocket | null = null;
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private authPendingTimer: number | null = null;
   private handlers = new Map<string, Set<MessageHandler>>();
   private binaryHandlers = new Set<(buffer: ArrayBuffer) => void>();
   private audioBinaryHandlers = new Set<(buffer: ArrayBuffer) => void>();
@@ -222,8 +223,24 @@ class WebSocketClient {
     store.resetReconnectAttempts();
     store.addLog('success', 'Connected to Windows Agent!');
 
+    if (store.authToken) {
+      store.setAuthenticating(true);
+      this.clearAuthPendingTimer();
+      this.authPendingTimer = window.setTimeout(() => {
+        this.authPendingTimer = null;
+        useConnectionStore.getState().setAuthenticating(false);
+      }, 5000);
+    }
+
     this.lastPongTime = Date.now();
     this.startHeartbeat();
+  }
+
+  private clearAuthPendingTimer() {
+    if (this.authPendingTimer !== null) {
+      clearTimeout(this.authPendingTimer);
+      this.authPendingTimer = null;
+    }
   }
 
   private handleMessage(event: MessageEvent) {
@@ -272,13 +289,18 @@ class WebSocketClient {
 
         // If we have a saved auth token, authenticate automatically
         if (store.authToken) {
+          store.setAuthenticating(true);
           store.addLog('info', 'Authenticating with saved session token...');
           this.login(store.authToken);
         } else {
+          this.clearAuthPendingTimer();
+          store.setAuthenticating(false);
           store.setAuthenticated(false);
         }
       } else if (envelope.action === 'auth.result') {
         const res = envelope.payload as AuthResultPayload;
+        this.clearAuthPendingTimer();
+        store.setAuthenticating(false);
         if (res.authenticated) {
           if (res.token) {
             store.setAuthToken(res.token);
@@ -286,6 +308,9 @@ class WebSocketClient {
           store.setAuthenticated(true, res.capabilities, res.deviceId, res.deviceName);
           store.addLog('success', res.message || 'Device authenticated successfully!');
         } else {
+          if (store.authToken) {
+            store.setAuthToken(null);
+          }
           store.setAuthenticated(false);
           store.setAuthError(res.message);
           store.addLog('warn', res.message || 'Authentication failed. Please pair device.');
@@ -352,7 +377,9 @@ class WebSocketClient {
 
   private handleClose(event: CloseEvent) {
     this.stopHeartbeat();
+    this.clearAuthPendingTimer();
     const store = useConnectionStore.getState();
+    store.setAuthenticating(false);
     store.setLatency(0);
 
     if (this.isManuallyClosed) {
@@ -425,6 +452,8 @@ class WebSocketClient {
 
   private cleanup() {
     this.stopHeartbeat();
+    this.clearAuthPendingTimer();
+    useConnectionStore.getState().setAuthenticating(false);
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

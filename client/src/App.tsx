@@ -35,6 +35,7 @@ export const App: React.FC = () => {
   const [keyboardOpenedFromScreen, setKeyboardOpenedFromScreen] = useState(false);
   const {
     status,
+    isAuthenticating,
     isAuthenticated,
     latency,
     reconnectAttempts,
@@ -96,12 +97,12 @@ export const App: React.FC = () => {
   }, [status, reconnectAttempts, profileFallbackUsed, activeProfile, remoteUrl, localUrl, switchProfile, addLog, t]);
 
   useEffect(() => {
-    if (status === 'connected' && !isAuthenticated) {
+    if (status === 'connected' && !isAuthenticated && !isAuthenticating) {
       setIsPairingOpen(true);
-    } else if (isAuthenticated) {
+    } else if (isAuthenticated || isAuthenticating) {
       setIsPairingOpen(false);
     }
-  }, [status, isAuthenticated, pendingPairPin]);
+  }, [status, isAuthenticated, isAuthenticating, pendingPairPin]);
 
   // Screen Wake Lock: Keep phone screen awake while connected to prevent auto-lock during remote control
   useEffect(() => {
