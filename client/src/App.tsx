@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { wsClient } from './protocol/wsClient';
 import { useConnectionStore } from './stores/connectionStore';
+import { useTranslation } from './i18n/useTranslation';
 import { ConnectionStatusCard } from './features/status/ConnectionStatusCard';
 import { PairingModal } from './features/status/PairingModal';
 import { FeatureAccessGate } from './features/status/FeatureAccessGate';
@@ -10,7 +11,7 @@ import { KeyboardControlBar } from './features/keyboard/KeyboardControlBar';
 import { ScreenView } from './features/screen/ScreenView';
 import { MediaControlView } from './features/media/MediaControlView';
 import { PowerSystemView } from './features/power/PowerSystemView';
-import { 
+import {
   Smartphone,
   CheckCircle,
   ShieldCheck,
@@ -18,11 +19,25 @@ import {
 } from 'lucide-react';
 
 export const App: React.FC = () => {
+  const { t, language, toggleLanguage } = useTranslation();
   const [activeTab, setActiveTab] = useState<TabType>('remote');
   const [isPairingOpen, setIsPairingOpen] = useState(false);
   const [autoFocusKeyboard, setAutoFocusKeyboard] = useState(false);
   const [keyboardOpenedFromScreen, setKeyboardOpenedFromScreen] = useState(false);
-  const { status, isAuthenticated, latency } = useConnectionStore();
+  const {
+    status,
+    isAuthenticated,
+    latency,
+    reconnectAttempts,
+    profileFallbackUsed,
+    activeProfile,
+    localUrl,
+    remoteUrl,
+    pendingPairPin,
+    switchProfile,
+    fetchHealthInfo,
+    addLog
+  } = useConnectionStore();
 
   const openKeyboardForTyping = useCallback(() => {
     setAutoFocusKeyboard(true);
@@ -41,13 +56,35 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    // Discover Tailscale remote URL, WoL MAC address, and default language from /api/health
+    fetchHealthInfo();
     // Attempt auto-connect on startup
     wsClient.connect();
+  }, [fetchHealthInfo]);
 
-    return () => {
-      // Cleanup on unmount
-    };
-  }, []);
+  useEffect(() => {
+    if (status === 'connected') {
+      fetchHealthInfo();
+    }
+  }, [status, fetchHealthInfo]);
+
+  // Dual-profile auto-fallback: after 2 consecutive reconnect failures, try alternate profile once
+  useEffect(() => {
+    if (status === 'reconnecting' && reconnectAttempts >= 2 && !profileFallbackUsed) {
+      const alternateProfile = activeProfile === 'local' ? 'remote' : 'local';
+      const hasAlternate = alternateProfile === 'remote' ? Boolean(remoteUrl) : Boolean(localUrl);
+      if (hasAlternate) {
+        switchProfile(alternateProfile, { markFallback: true });
+        addLog(
+          'info',
+          t('conn.autoFallbackLog', {
+            profile: alternateProfile === 'remote' ? t('conn.profileRemote') : t('conn.profileLocal')
+          })
+        );
+        wsClient.reconnectImmediate();
+      }
+    }
+  }, [status, reconnectAttempts, profileFallbackUsed, activeProfile, remoteUrl, localUrl, switchProfile, addLog, t]);
 
   useEffect(() => {
     if (status === 'connected' && !isAuthenticated) {
@@ -55,7 +92,7 @@ export const App: React.FC = () => {
     } else if (isAuthenticated) {
       setIsPairingOpen(false);
     }
-  }, [status, isAuthenticated]);
+  }, [status, isAuthenticated, pendingPairPin]);
 
   // Screen Wake Lock: Keep phone screen awake while connected to prevent auto-lock during remote control
   useEffect(() => {
@@ -105,35 +142,50 @@ export const App: React.FC = () => {
   return (
     <div className="flex flex-col h-full w-full bg-dark-900 text-slate-100 select-none overflow-hidden">
       {/* Top Header with iOS Safe Area */}
-      <header className="shrink-0 bg-dark-900/95 backdrop-blur-2xl border-b border-slate-800/80 px-4 pt-3 pb-2.5 safe-top z-30">
-        <div className="flex items-center justify-between max-w-md mx-auto">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-600 via-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-brand-500/20">
+      <header className="shrink-0 bg-dark-900/95 backdrop-blur-2xl border-b border-slate-800/80 px-3 pt-3 pb-2.5 safe-top z-30">
+        <div className="flex items-center justify-between max-w-md mx-auto gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-600 via-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-brand-500/20 shrink-0">
               <Smartphone className="w-4 h-4 text-white" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold text-white tracking-tight flex items-center gap-1.5 leading-none">
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-white tracking-tight flex items-center gap-1.5 leading-none truncate">
                 Remote Suite
-                <span className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded border border-slate-700/60">v1.3</span>
+                <span className="text-[9px] font-mono text-slate-400 bg-slate-800/80 px-1 py-0.5 rounded border border-slate-700/60">v1.4</span>
               </h1>
-              <p className="text-[10px] text-slate-400 font-medium mt-0.5">iPhone to Windows Hub</p>
+              <p className="text-[10px] text-slate-400 font-medium mt-0.5 truncate">{t('app.subtitle')}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Compact TR / EN Language Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                if ('vibrate' in navigator) navigator.vibrate(6);
+                toggleLanguage();
+              }}
+              aria-label="Language / Dil"
+              title="TR / EN"
+              className="px-2 py-1 rounded-full text-[10px] font-mono font-bold bg-dark-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors active:scale-95"
+            >
+              {language.toUpperCase()}
+            </button>
+
             {status === 'connected' && (
               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                isAuthenticated 
-                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
+                isAuthenticated
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                   : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
               }`}>
                 {isAuthenticated ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
-                {isAuthenticated ? 'Paired' : 'Unpaired'}
+                <span className="hidden sm:inline whitespace-nowrap">{isAuthenticated ? t('app.paired') : t('app.unpaired')}</span>
               </span>
             )}
 
             {/* Real-time Connection Quality & Instant Reconnect Pill */}
             <button
+              type="button"
               onClick={() => {
                 if (status === 'disconnected') {
                   if ('vibrate' in navigator) navigator.vibrate(10);
@@ -141,7 +193,7 @@ export const App: React.FC = () => {
                 }
               }}
               disabled={status === 'connecting' || status === 'reconnecting'}
-              aria-label={`Connection Status: ${status}${latency !== null ? `, Latency: ${latency}ms` : ''}`}
+              aria-label={`${status}${latency !== null ? `, ${latency}ms` : ''}`}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-semibold border transition-all active:scale-95 ${
                 status === 'connected'
                   ? latency !== null && latency > 90
@@ -153,22 +205,22 @@ export const App: React.FC = () => {
               }`}
             >
               <span className={`w-2 h-2 rounded-full ${
-                status === 'connected' 
-                  ? latency !== null && latency > 90 
-                    ? 'bg-amber-400 shadow-sm shadow-amber-400/50' 
+                status === 'connected'
+                  ? latency !== null && latency > 90
+                    ? 'bg-amber-400 shadow-sm shadow-amber-400/50'
                     : 'bg-emerald-400 shadow-sm shadow-emerald-400/60 animate-pulse'
-                  : status === 'connecting' || status === 'reconnecting' 
+                  : status === 'connecting' || status === 'reconnecting'
                   ? 'bg-amber-400 animate-ping'
                   : 'bg-rose-500'
               }`} />
               <span>
                 {status === 'connected'
-                  ? latency !== null ? `${latency} ms` : 'Connected'
+                  ? latency !== null ? `${latency} ms` : t('app.connected')
                   : status === 'reconnecting'
-                  ? 'Reconnecting...'
+                  ? t('app.reconnecting')
                   : status === 'connecting'
-                  ? 'Connecting...'
-                  : 'Reconnect'}
+                  ? t('app.connecting')
+                  : t('app.reconnect')}
               </span>
             </button>
           </div>
@@ -183,8 +235,8 @@ export const App: React.FC = () => {
 
       {/* Main View Area */}
       <main className={`flex-1 ${
-        activeTab === 'remote' 
-          ? 'overflow-hidden p-2 flex flex-col touch-none' 
+        activeTab === 'remote'
+          ? 'overflow-hidden p-2 flex flex-col touch-none'
           : activeTab === 'screen'
           ? 'overflow-y-auto px-3 py-3 space-y-3'
           : 'overflow-y-auto px-4 py-4 space-y-4'
@@ -202,17 +254,17 @@ export const App: React.FC = () => {
                 {isAuthenticated
                   ? <CheckCircle className="w-4 h-4 text-emerald-400" />
                   : <ShieldAlert className="w-4 h-4 text-amber-400" />}
-                {isAuthenticated ? 'Your PC is ready' : 'Get started'}
+                {isAuthenticated ? t('app.readyTitle') : t('app.getStartedTitle')}
               </h3>
               {isAuthenticated ? (
                 <>
-                  <p className="text-slate-400">Choose what you want to control.</p>
+                  <p className="text-slate-400">{t('app.chooseControl')}</p>
                   <div className="grid grid-cols-2 gap-2">
                     {([
-                      ['remote', 'Touchpad', 'Move the mouse and click'],
-                      ['keyboard', 'Keyboard', 'Type and use shortcuts'],
-                      ['screen', 'Screen', 'View and tap your PC screen'],
-                      ['media', 'Media', 'Control playback and volume'],
+                      ['remote', t('nav.touchpad'), t('app.cardTouchpadDesc')],
+                      ['keyboard', t('nav.keyboard'), t('app.cardKeyboardDesc')],
+                      ['screen', t('nav.screen'), t('app.cardScreenDesc')],
+                      ['media', t('nav.media'), t('app.cardMediaDesc')],
                     ] as const).map(([tab, title, description]) => (
                       <button
                         key={tab}
@@ -228,9 +280,9 @@ export const App: React.FC = () => {
                 </>
               ) : (
                 <ol className="space-y-2 text-slate-400">
-                  <li><span className="mr-2 font-semibold text-brand-400">1.</span>Connect to your Windows PC using its local address.</li>
-                  <li><span className="mr-2 font-semibold text-brand-400">2.</span>Enter the pairing PIN shown in the PC dashboard.</li>
-                  <li><span className="mr-2 font-semibold text-brand-400">3.</span>Choose Touchpad, Keyboard, Screen or Media below.</li>
+                  <li><span className="mr-2 font-semibold text-brand-400">1.</span>{t('app.step1')}</li>
+                  <li><span className="mr-2 font-semibold text-brand-400">2.</span>{t('app.step2')}</li>
+                  <li><span className="mr-2 font-semibold text-brand-400">3.</span>{t('app.step3')}</li>
                 </ol>
               )}
             </div>
@@ -247,11 +299,11 @@ export const App: React.FC = () => {
           <FeatureAccessGate onPair={() => setIsPairingOpen(true)}>
             <div className="mx-auto w-full max-w-md space-y-3 pb-16">
               <div className="px-1">
-                <h2 className="text-lg font-bold text-white">Keyboard & Shortcuts</h2>
+                <h2 className="text-lg font-bold text-white">{t('app.keyboardTitle')}</h2>
                 <p className="mt-1 text-xs text-slate-400">
                   {keyboardOpenedFromScreen
-                    ? 'PC text field selected. Type here; if the phone keyboard stays hidden, tap the input. Return to Screen when done.'
-                    : 'Type on your PC or send a shortcut.'}
+                    ? t('app.keyboardHintFromScreen')
+                    : t('app.keyboardHintDefault')}
                 </p>
               </div>
               <KeyboardControlBar

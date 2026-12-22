@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { wsClient } from '../../protocol/wsClient';
 import { useConnectionStore } from '../../stores/connectionStore';
+import { useTranslation } from '../../i18n/useTranslation';
 import {
   Sliders,
   Move,
@@ -59,6 +60,7 @@ function clampScroll(val: number): number {
 }
 
 export const TouchpadView: React.FC = () => {
+  const { t } = useTranslation();
   const touchpadRef = useRef<HTMLDivElement>(null);
   const touchTrackerRef = useRef<HTMLDivElement>(null);
   const scrollStripRef = useRef<HTMLDivElement>(null);
@@ -825,9 +827,9 @@ export const TouchpadView: React.FC = () => {
         {/* Compact Top Utility Row */}
         <div className="flex items-center justify-between px-1 shrink-0">
           <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <span className="font-semibold text-slate-200 tracking-wide">TOUCHPAD</span>
+            <span className="font-semibold text-slate-200 tracking-wide">{t('tp.title')}</span>
             <span className="px-1.5 py-0.5 rounded-md bg-dark-800 border border-slate-700/70 text-[10px] font-mono text-slate-400">
-              {scrollDirection === 'natural' ? 'Natural' : 'Classic'} • {scrollSpeed.toFixed(1)}x
+              {scrollDirection === 'natural' ? t('tp.natural') : t('tp.classic')} • {scrollSpeed.toFixed(1)}x
             </span>
           </div>
 
@@ -844,8 +846,8 @@ export const TouchpadView: React.FC = () => {
                   ? 'bg-brand-500/20 text-brand-400 border-brand-500/40'
                   : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
               }`}
-              title="Gesture Guide"
-              aria-label="Gesture Guide"
+              title={t('tp.gestureGuide')}
+              aria-label={t('tp.gestureGuide')}
             >
               <HelpCircle className="w-4 h-4" />
             </button>
@@ -862,8 +864,8 @@ export const TouchpadView: React.FC = () => {
                   ? 'bg-brand-500/20 text-brand-400 border-brand-500/40'
                   : 'bg-dark-800 text-slate-400 border-slate-700 hover:text-white'
               }`}
-              title="Touchpad Settings"
-              aria-label="Touchpad Settings"
+              title={t('tp.settings')}
+              aria-label={t('tp.settings')}
             >
               <Sliders className="w-4 h-4" />
             </button>
@@ -874,43 +876,43 @@ export const TouchpadView: React.FC = () => {
         {showGestureHelp && (
           <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-3.5 border border-brand-500/30 space-y-2.5 shrink-0 animate-fadeIn">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-brand-400 uppercase tracking-wider">Touchpad Gestures</span>
+              <span className="text-xs font-bold text-brand-400 uppercase tracking-wider">{t('tp.gesturesTitle')}</span>
               <button
                 type="button"
                 onClick={() => setShowGestureHelp(false)}
                 className="text-slate-400 hover:text-white text-xs px-2 py-0.5 rounded-lg bg-dark-700/60"
               >
-                Close
+                {t('common.close')}
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300">
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">1-Finger Move</div>
-                <div className="text-slate-400 text-[10px]">Move mouse cursor</div>
+                <div className="font-semibold text-white">{t('tp.gMoveTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gMoveDesc')}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">1-Finger Tap</div>
-                <div className="text-slate-400 text-[10px]">Instant left click</div>
+                <div className="font-semibold text-white">{t('tp.gTapTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gTapDesc')}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">2-Finger Scroll</div>
-                <div className="text-slate-400 text-[10px]">Vertical & horizontal</div>
+                <div className="font-semibold text-white">{t('tp.gScrollTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gScrollDesc')}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">2-Finger Tap</div>
-                <div className="text-slate-400 text-[10px]">Context / Right click</div>
+                <div className="font-semibold text-white">{t('tp.gRightTapTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gRightTapDesc')}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">Scroll Wheel Strip</div>
-                <div className="text-slate-400 text-[10px]">Thumb scroll ({scrollSide} side)</div>
+                <div className="font-semibold text-white">{t('tp.gStripTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gStripDesc', { side: scrollSide === 'left' ? t('tp.sideLeft') : t('tp.sideRight') })}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50">
-                <div className="font-semibold text-white">Tap vs Hold Button</div>
-                <div className="text-slate-400 text-[10px]">Tap clicks • Hold 0.3s drags</div>
+                <div className="font-semibold text-white">{t('tp.gHoldTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gHoldDesc')}</div>
               </div>
               <div className="bg-dark-900/60 p-2 rounded-xl border border-slate-700/50 col-span-2">
-                <div className="font-semibold text-white">Drag Lock</div>
-                <div className="text-slate-400 text-[10px]">One-handed hands-free dragging; tap banner or toggle to release</div>
+                <div className="font-semibold text-white">{t('tp.gDragLockTitle')}</div>
+                <div className="text-slate-400 text-[10px]">{t('tp.gDragLockDesc')}</div>
               </div>
             </div>
           </div>
@@ -920,7 +922,7 @@ export const TouchpadView: React.FC = () => {
         {showSettings && (
           <div className="bg-dark-800/95 backdrop-blur-md rounded-2xl p-4 border border-slate-700/80 space-y-3 shrink-0 animate-fadeIn">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-              <span>Pointer Sensitivity ({sensitivity.toFixed(1)}x)</span>
+              <span>{t('tp.sensitivity', { val: sensitivity.toFixed(1) })}</span>
               <input
                 type="range"
                 min="0.5"
@@ -937,7 +939,7 @@ export const TouchpadView: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-xs text-slate-300">
-              <span>Cursor Acceleration</span>
+              <span>{t('tp.acceleration')}</span>
               <input
                 type="checkbox"
                 checked={acceleration}
@@ -950,7 +952,7 @@ export const TouchpadView: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-              <span>Scroll Speed ({scrollSpeed.toFixed(1)}x)</span>
+              <span>{t('tp.scrollSpeed', { val: scrollSpeed.toFixed(1) })}</span>
               <input
                 type="range"
                 min="0.5"
@@ -967,7 +969,7 @@ export const TouchpadView: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-xs text-slate-300">
-              <span>Scroll Direction</span>
+              <span>{t('tp.scrollDirection')}</span>
               <div className="grid grid-cols-2 gap-1 bg-dark-900 p-0.5 rounded-lg border border-slate-700/80">
                 {(['natural', 'classic'] as ScrollDirection[]).map((dir) => (
                   <button
@@ -984,14 +986,14 @@ export const TouchpadView: React.FC = () => {
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {dir === 'natural' ? 'Natural' : 'Classic'}
+                    {dir === 'natural' ? t('tp.natural') : t('tp.classic')}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex items-center justify-between text-xs text-slate-300">
-              <span>Scroll Strip Side</span>
+              <span>{t('tp.scrollSide')}</span>
               <div className="grid grid-cols-2 gap-1 bg-dark-900 p-0.5 rounded-lg border border-slate-700/80">
                 {(['left', 'right'] as ScrollSide[]).map((side) => (
                   <button
@@ -1008,21 +1010,21 @@ export const TouchpadView: React.FC = () => {
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {side === 'left' ? 'Left' : 'Right'}
+                    {side === 'left' ? t('tp.sideLeftLabel') : t('tp.sideRightLabel')}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-700/50">
-              <span className="text-[11px] text-slate-400">Restore default tuning</span>
+              <span className="text-[11px] text-slate-400">{t('tp.restoreDefaults')}</span>
               <button
                 type="button"
                 onClick={handleResetSettings}
                 className="px-2.5 py-1 text-xs rounded-lg bg-dark-700 hover:bg-dark-600 text-slate-300 flex items-center gap-1.5 transition-colors border border-slate-600/50"
               >
                 <RotateCcw className="w-3 h-3 text-slate-400" />
-                Reset Defaults
+                {t('tp.resetDefaults')}
               </button>
             </div>
           </div>
@@ -1036,7 +1038,7 @@ export const TouchpadView: React.FC = () => {
             className="w-full shrink-0 py-2 px-3 rounded-xl bg-rose-500 hover:bg-rose-400 active:scale-[0.99] text-white text-xs font-bold tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-rose-500/30 animate-pulse transition-all"
           >
             <Unlock className="w-3.5 h-3.5" />
-            <span>DRAG LOCKED — TAP TO RELEASE</span>
+            <span>{t('tp.dragLockedBanner')}</span>
           </button>
         )}
 
@@ -1067,9 +1069,9 @@ export const TouchpadView: React.FC = () => {
 
             {/* Center Guide Label */}
             <div className={`text-center pointer-events-none opacity-45 select-none ${isScrollLeft ? 'pl-16 pr-6' : 'pr-16 pl-6'}`}>
-              <p className="text-sm font-semibold text-slate-300 tracking-wide">TOUCHPAD</p>
-              <p className="text-[11px] text-slate-400 mt-1">1 finger move • Tap to click</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">2 fingers scroll • Use wheel strip</p>
+              <p className="text-sm font-semibold text-slate-300 tracking-wide">{t('tp.title')}</p>
+              <p className="text-[11px] text-slate-400 mt-1">{t('tp.guideLine1')}</p>
+              <p className="text-[10px] text-slate-500 mt-0.5">{t('tp.guideLine2')}</p>
             </div>
           </div>
 
@@ -1084,7 +1086,7 @@ export const TouchpadView: React.FC = () => {
             onLostPointerCapture={handleScrollStripPointerEnd}
             onContextMenu={(e) => e.preventDefault()}
             role="slider"
-            aria-label="Scroll wheel strip"
+            aria-label={t('tp.scrollAria')}
             aria-orientation="vertical"
             aria-valuemin={-100}
             aria-valuemax={100}
@@ -1108,7 +1110,7 @@ export const TouchpadView: React.FC = () => {
 
             <ChevronUp className="w-4 h-4 text-slate-400 group-data-[active=true]:text-brand-300 relative z-10 pointer-events-none" />
             <span className="relative z-10 px-1 py-1 rounded-md bg-dark-900/80 text-[8px] font-mono font-bold tracking-widest uppercase [writing-mode:vertical-lr] rotate-180 text-slate-300/90 group-data-[active=true]:text-brand-200 pointer-events-none">
-              SCROLL
+              {t('tp.scrollLabel')}
             </span>
             <ChevronDown className="w-4 h-4 text-slate-400 group-data-[active=true]:text-brand-300 relative z-10 pointer-events-none" />
           </div>
@@ -1126,7 +1128,7 @@ export const TouchpadView: React.FC = () => {
             }`}
           >
             {isDragLocked ? <Lock className="w-3.5 h-3.5" /> : <Move className="w-3.5 h-3.5 text-slate-400" />}
-            <span>{isDragLocked ? 'Drag Lock: ON' : 'Drag Lock'}</span>
+            <span>{isDragLocked ? t('tp.dragLockOn') : t('tp.dragLock')}</span>
           </button>
 
           <button
@@ -1135,7 +1137,7 @@ export const TouchpadView: React.FC = () => {
             className="h-11 rounded-xl text-xs font-semibold bg-dark-800 text-slate-200 border border-slate-700/80 hover:bg-slate-700 active:scale-[0.98] flex items-center justify-center gap-1.5 transition-all"
           >
             <MousePointerClick className="w-3.5 h-3.5 text-brand-400" />
-            <span>Double Click</span>
+            <span>{t('tp.doubleClick')}</span>
           </button>
         </div>
 
@@ -1159,11 +1161,11 @@ export const TouchpadView: React.FC = () => {
           >
             <div className="flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full transition-colors ${isLeftHeld ? 'bg-white animate-pulse' : isLeftPressed ? 'bg-brand-400' : 'bg-slate-500'}`} />
-              <span>{isLeftHeld ? 'Left (Holding)' : 'Left Click'}</span>
+              <span>{isLeftHeld ? t('tp.leftHolding') : t('tp.leftClick')}</span>
             </div>
             {isLeftHeld && (
               <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/20 text-white leading-none">
-                HOLD ACTIVE
+                {t('tp.holdActive')}
               </span>
             )}
           </button>
@@ -1186,11 +1188,11 @@ export const TouchpadView: React.FC = () => {
           >
             <div className="flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full transition-colors ${isRightHeld ? 'bg-white animate-pulse' : isRightPressed ? 'bg-brand-400' : 'bg-slate-500'}`} />
-              <span>{isRightHeld ? 'Right (Holding)' : 'Right Click'}</span>
+              <span>{isRightHeld ? t('tp.rightHolding') : t('tp.rightClick')}</span>
             </div>
             {isRightHeld && (
               <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/20 text-white leading-none">
-                HOLD ACTIVE
+                {t('tp.holdActive')}
               </span>
             )}
           </button>

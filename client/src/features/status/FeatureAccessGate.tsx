@@ -2,6 +2,7 @@ import React from 'react';
 import { Link2, ShieldCheck, WifiOff } from 'lucide-react';
 import { useConnectionStore } from '../../stores/connectionStore';
 import { wsClient } from '../../protocol/wsClient';
+import { useTranslation } from '../../i18n/useTranslation';
 
 interface FeatureAccessGateProps {
   children: React.ReactNode;
@@ -9,6 +10,7 @@ interface FeatureAccessGateProps {
 }
 
 export const FeatureAccessGate: React.FC<FeatureAccessGateProps> = ({ children, onPair }) => {
+  const { t } = useTranslation();
   const status = useConnectionStore((state) => state.status);
   const isAuthenticated = useConnectionStore((state) => state.isAuthenticated);
 
@@ -23,23 +25,23 @@ export const FeatureAccessGate: React.FC<FeatureAccessGateProps> = ({ children, 
         {isConnected ? <ShieldCheck className="h-6 w-6" /> : <WifiOff className="h-6 w-6" />}
       </div>
       <h2 className="text-lg font-semibold text-white">
-        {isConnected ? 'Pair your device to continue' : isTrying ? 'Connecting to your PC…' : 'Connect to your PC first'}
+        {isConnected ? t('gate.pairTitle') : isTrying ? t('gate.connectingTitle') : t('gate.disconnectedTitle')}
       </h2>
       <p className="mt-2 max-w-xs text-sm leading-relaxed text-slate-400">
         {isConnected
-          ? 'Enter the PIN shown in the Windows dashboard to enable remote controls.'
+          ? t('gate.pairDesc')
           : isTrying
-            ? 'Your controls will be ready as soon as the connection is established.'
-            : 'Use the Windows PC address on the Home tab to start a connection.'}
+            ? t('gate.connectingDesc')
+            : t('gate.disconnectedDesc')}
       </p>
       {isConnected ? (
         <button type="button" onClick={onPair} className="mt-5 inline-flex items-center gap-2 rounded-xl bg-brand-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-brand-500/20 transition-colors hover:bg-brand-400">
           <Link2 className="h-4 w-4" />
-          Enter pairing PIN
+          {t('gate.enterPin')}
         </button>
       ) : !isTrying ? (
         <button type="button" onClick={() => wsClient.connect()} className="mt-5 rounded-xl bg-brand-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-brand-500/20 transition-colors hover:bg-brand-400">
-          Connect now
+          {t('gate.connectNow')}
         </button>
       ) : null}
     </section>
