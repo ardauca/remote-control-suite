@@ -44,6 +44,7 @@ public static class ActionTypes
     public const string AuthLogin = "auth.login";
     public const string AuthResult = "auth.result";
     public const string AuthStatus = "auth.status";
+    public const string AuthRevokeAll = "auth.revokeAll";
 
     // Screen Mirroring & Stream (Phase 7)
     public const string ScreenStart = "screen.start";

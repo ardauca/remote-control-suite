@@ -3,18 +3,23 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using RemoteAgent.Configuration;
 
 namespace RemoteAgent.Security;
 
 public class PairingManager
 {
     private readonly ILogger<PairingManager> _logger;
+    private readonly AgentOptions _options;
     private readonly string _storagePath;
     private readonly object _stateLock = new();
 
     private string _currentPairingCode = string.Empty;
     private DateTime _pairingCodeCreatedAt = DateTime.MinValue;
     private readonly TimeSpan _pairingCodeExpiry = TimeSpan.FromHours(24);
+    private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LastUsedPersistInterval = TimeSpan.FromMinutes(10);
 
     // IP Lockout: ClientIp -> (FailedCount, LockoutExpiry)
     private readonly ConcurrentDictionary<string, (int FailedCount, DateTime LockoutExpiry)> _ipAttempts = new();
@@ -24,6 +29,14 @@ public class PairingManager
     private readonly List<DevicePairing> _pairedDevices = new();
 
     public event Action? PairingStateChanged;
+    public event Action? AllDevicesRevoked;
+
+    public Func<string, string, CancellationToken, Task<bool>>? ApprovalHandler { get; set; }
+
+    public bool RequiresInteractiveApproval =>
+        _options.RequireApprovalForNewDevices &&
+        ApprovalHandler != null &&
+        string.IsNullOrEmpty(_options.AuthToken);
 
     public string CurrentPairingCode
     {
@@ -40,9 +53,10 @@ public class PairingManager
         }
     }
 
-    public PairingManager(ILogger<PairingManager> logger)
+    public PairingManager(ILogger<PairingManager> logger, IOptions<AgentOptions>? options = null)
     {
         _logger = logger;
+        _options = options?.Value ?? new AgentOptions();
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteControlSuite");
         try
         {
@@ -88,6 +102,76 @@ public class PairingManager
         errorMessage = null;
         pairing = null;
 
+        if (!ValidatePinWithLockout(pin, clientIp, out errorMessage))
+        {
+            return false;
+        }
+
+        var safeDeviceName = NormalizeDeviceName(deviceName);
+        if (!TryCompletePairing(pin, clientIp, safeDeviceName, out generatedToken, out pairing))
+        {
+            errorMessage = "Pairing code is no longer valid. Please try again.";
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task<(bool Paired, string? Token, string? Error, DevicePairing? Pairing)> VerifyPairingCodeAsync(
+        string pin,
+        string clientIp,
+        string deviceName,
+        CancellationToken ct = default)
+    {
+        if (!ValidatePinWithLockout(pin, clientIp, out var errorMessage))
+        {
+            return (false, null, errorMessage, null);
+        }
+
+        var safeDeviceName = NormalizeDeviceName(deviceName);
+        var handler = ApprovalHandler;
+        if (_options.RequireApprovalForNewDevices && handler != null && string.IsNullOrEmpty(_options.AuthToken))
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(ApprovalTimeout);
+
+            bool approved;
+            try
+            {
+                approved = await handler(safeDeviceName, clientIp, timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                var msg = ct.IsCancellationRequested
+                    ? "Pairing request cancelled."
+                    : "Pairing approval timed out on PC.";
+                _logger.LogWarning("Pairing approval cancelled/timed out for {DeviceName} ({Ip})", safeDeviceName, clientIp);
+                return (false, null, msg, null);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Pairing approval handler threw for {DeviceName} ({Ip})", safeDeviceName, clientIp);
+                return (false, null, "Pairing approval failed on PC.", null);
+            }
+
+            if (!approved)
+            {
+                _logger.LogWarning("Pairing request denied on PC for {DeviceName} ({Ip})", safeDeviceName, clientIp);
+                return (false, null, "Pairing request was denied on PC.", null);
+            }
+        }
+
+        if (!TryCompletePairing(pin, clientIp, safeDeviceName, out var token, out var pairing))
+        {
+            return (false, null, "Pairing code is no longer valid. Please scan the new QR code.", null);
+        }
+
+        return (true, token, null, pairing);
+    }
+
+    private bool ValidatePinWithLockout(string pin, string clientIp, out string? errorMessage)
+    {
+        errorMessage = null;
         var now = DateTime.UtcNow;
 
         // 1. Check IP Lockout
@@ -103,20 +187,10 @@ public class PairingManager
         }
 
         // 2. Validate PIN (Timing-safe comparison on extracted digits)
-        bool pinValid = false;
+        bool pinValid;
         lock (_stateLock)
         {
-            if (!string.IsNullOrEmpty(_currentPairingCode))
-            {
-                var expectedDigits = new string(_currentPairingCode.Where(char.IsDigit).ToArray());
-                var providedDigits = new string((pin ?? string.Empty).Where(char.IsDigit).ToArray());
-                if (expectedDigits.Length == 6 && providedDigits.Length == 6)
-                {
-                    byte[] expectedBytes = Encoding.UTF8.GetBytes(expectedDigits);
-                    byte[] providedBytes = Encoding.UTF8.GetBytes(providedDigits);
-                    pinValid = CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
-                }
-            }
+            pinValid = IsPinMatchingInternal(pin);
         }
 
         if (!pinValid)
@@ -147,35 +221,65 @@ public class PairingManager
             return false;
         }
 
-        // 3. Pairing Successful: Reset lockout for this IP
-        _ipAttempts.TryRemove(clientIp, out _);
+        return true;
+    }
+
+    private bool IsPinMatchingInternal(string? pin)
+    {
+        if (string.IsNullOrEmpty(_currentPairingCode)) return false;
+
+        var expectedDigits = new string(_currentPairingCode.Where(char.IsDigit).ToArray());
+        var providedDigits = new string((pin ?? string.Empty).Where(char.IsDigit).ToArray());
+        if (expectedDigits.Length != 6 || providedDigits.Length != 6) return false;
+
+        byte[] expectedBytes = Encoding.UTF8.GetBytes(expectedDigits);
+        byte[] providedBytes = Encoding.UTF8.GetBytes(providedDigits);
+        return CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
+    }
+
+    private bool TryCompletePairing(
+        string pin,
+        string clientIp,
+        string safeDeviceName,
+        out string? generatedToken,
+        out DevicePairing? pairing)
+    {
+        generatedToken = null;
+        pairing = null;
+
+        var now = DateTime.UtcNow;
 
         // Generate cryptographically secure random session token (32 bytes = 256 bits entropy)
         byte[] tokenBytes = RandomNumberGenerator.GetBytes(32);
         string token = Convert.ToHexString(tokenBytes).ToLowerInvariant();
         string tokenHash = ComputeSha256Hash(token);
 
-        string deviceId = Guid.NewGuid().ToString("N");
-        var safeDeviceName = string.IsNullOrWhiteSpace(deviceName) ? "iPhone Safari" : deviceName.Trim();
-        if (safeDeviceName.Length > 50) safeDeviceName = safeDeviceName[..50];
-
         var newDevice = new DevicePairing
         {
-            DeviceId = deviceId,
+            DeviceId = Guid.NewGuid().ToString("N"),
             DeviceName = safeDeviceName,
             TokenHash = tokenHash,
             CreatedAt = now,
             LastUsedAt = now,
+            LastIp = string.IsNullOrWhiteSpace(clientIp) ? null : clientIp,
             Capabilities = new List<string>(SecurityCapabilities.All)
         };
 
         lock (_stateLock)
         {
+            if (!IsPinMatchingInternal(pin))
+            {
+                return false;
+            }
+
             _pairedDevices.Add(newDevice);
             SavePairingsInternal();
             // Automatically regenerate code so the code is one-time use
             GenerateNewPairingCodeInternal();
         }
+
+        // Pairing Successful: Reset lockout for this IP
+        _ipAttempts.TryRemove(clientIp, out _);
 
         _logger.LogInformation("Successfully paired new device: {DeviceName} (ID: {DeviceId}) from IP: {Ip}",
             newDevice.DeviceName, newDevice.DeviceId, clientIp);
@@ -186,13 +290,20 @@ public class PairingManager
         return true;
     }
 
-    public bool ValidateToken(string? token, out DevicePairing? device)
+    private static string NormalizeDeviceName(string? deviceName)
+    {
+        var safeDeviceName = string.IsNullOrWhiteSpace(deviceName) ? "iPhone Safari" : deviceName.Trim();
+        return safeDeviceName.Length > 50 ? safeDeviceName[..50] : safeDeviceName;
+    }
+
+    public bool ValidateToken(string? token, out DevicePairing? device, string? clientIp = null)
     {
         device = null;
         if (string.IsNullOrWhiteSpace(token)) return false;
 
         string hash = ComputeSha256Hash(token.Trim());
         byte[] hashBytes = Encoding.UTF8.GetBytes(hash);
+        var now = DateTime.UtcNow;
 
         lock (_stateLock)
         {
@@ -202,7 +313,28 @@ public class PairingManager
                 if (storedBytes.Length == hashBytes.Length &&
                     CryptographicOperations.FixedTimeEquals(storedBytes, hashBytes))
                 {
-                    p.LastUsedAt = DateTime.UtcNow;
+                    int expiryDays = _options.TokenInactivityExpiryDays;
+                    if (expiryDays > 0 && now - p.LastUsedAt > TimeSpan.FromDays(expiryDays))
+                    {
+                        _logger.LogInformation("Pairing token expired after {Days} days of inactivity for device {DeviceName} (ID: {DeviceId})",
+                            expiryDays, p.DeviceName, p.DeviceId);
+                        return false;
+                    }
+
+                    bool ipChanged = !string.IsNullOrWhiteSpace(clientIp) &&
+                                     !string.Equals(p.LastIp, clientIp, StringComparison.Ordinal);
+                    bool staleTimestamp = now - p.LastUsedAt > LastUsedPersistInterval;
+
+                    p.LastUsedAt = now;
+                    if (!string.IsNullOrWhiteSpace(clientIp))
+                    {
+                        p.LastIp = clientIp;
+                    }
+                    if (ipChanged || staleTimestamp)
+                    {
+                        SavePairingsInternal();
+                    }
+
                     device = p;
                     return true;
                 }
@@ -223,6 +355,7 @@ public class PairingManager
                 TokenHash = string.Empty, // Never expose hash to callers
                 CreatedAt = p.CreatedAt,
                 LastUsedAt = p.LastUsedAt,
+                LastIp = p.LastIp,
                 Capabilities = new List<string>(p.Capabilities)
             }).ToList();
         }
@@ -260,6 +393,7 @@ public class PairingManager
         }
         _logger.LogInformation("All paired devices revoked.");
         PairingStateChanged?.Invoke();
+        AllDevicesRevoked?.Invoke();
     }
 
     private void LoadPairings()
